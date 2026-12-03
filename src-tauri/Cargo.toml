@@ -1,0 +1,34 @@
+[package]
+name = "orion-desktop"
+version = "1.0.0"
+description = "Orion AI Desktop — Lightweight Native Rust Desktop Client for Orion Engine"
+authors = ["Orion AI"]
+edition = "2021"
+
+[lib]
+name = "orion_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+notify = "6"
+walkdir = "2"
+dirs = "5"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+anyhow = "1"
+parking_lot = "0.12"
+
+[profile.release]
+panic = "abort"
+codegen-units = 16
+lto = "thin"
+opt-level = "s"
+strip = true
