@@ -93,7 +93,33 @@ export async function processFile(file) {
     };
   }
 
-  // Handle text-based files
+  // Binary document / archive formats MUST be read as base64 dataUrl (never readAsText!)
+  const binaryExts = ['pdf', 'doc', 'docx', 'xlsx', 'xls', 'pptx', 'ppt', 'zip', 'tar', 'gz', 'parquet'];
+  const isBinaryFile = binaryExts.includes(ext) || file.type === 'application/pdf';
+
+  if (isBinaryFile && file.size < 25 * 1024 * 1024) {
+    const dataUrl = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+
+    return {
+      id: `att-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
+      name: file.name,
+      type: 'file',
+      category,
+      size: file.size,
+      mimeType: file.type || (ext === 'pdf' ? 'application/pdf' : 'application/octet-stream'),
+      data: dataUrl || null,
+      content: null,
+      isBinary: true,
+      ext,
+    };
+  }
+
+  // Handle plain text-based files
   const isTextLike = category === 'code' || category === 'spreadsheet' || category === 'document' || file.type.startsWith('text/');
 
   if (isTextLike && file.size < 4 * 1024 * 1024) {
@@ -116,7 +142,16 @@ export async function processFile(file) {
     };
   }
 
-  // Fallback for other files
+  // Fallback for other files (also preserve base64 up to 25 MB so Rust can save to workspace)
+  const fallbackDataUrl = file.size < 25 * 1024 * 1024
+    ? await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(file);
+      })
+    : null;
+
   return {
     id: `att-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
     name: file.name,
@@ -124,7 +159,9 @@ export async function processFile(file) {
     category,
     size: file.size,
     mimeType: file.type || 'application/octet-stream',
+    data: fallbackDataUrl || null,
     content: null,
+    isBinary: true,
     ext,
   };
 }

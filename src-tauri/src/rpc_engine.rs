@@ -297,7 +297,66 @@ fn map_tool_name(name: &str) -> String {
     }
 }
 
-fn prepare_prompt_payload(message: &str, attachments: Option<&Value>) -> (String, Vec<Value>) {
+fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn sanitize_upload_filename(raw_name: &str) -> String {
+    let base = Path::new(raw_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("attachment");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "attachment".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn stage_attachment_bytes(workspace_root: &str, name: &str, bytes: &[u8]) -> Option<PathBuf> {
+    let ws = effective_workspace_root(workspace_root);
+    let uploads_dir = PathBuf::from(&ws).join(".orion-uploads");
+    std::fs::create_dir_all(&uploads_dir).ok()?;
+    let safe_name = sanitize_upload_filename(name);
+    let dest = uploads_dir.join(&safe_name);
+    std::fs::write(&dest, bytes).ok()?;
+    Some(dest)
+}
+
+fn prepare_prompt_payload(message: &str, attachments: Option<&Value>, workspace_root: &str) -> (String, Vec<Value>) {
     let mut final_message = message.trim().to_string();
     let mut images: Vec<Value> = Vec::new();
     let mut text_notes: Vec<String> = Vec::new();
@@ -305,6 +364,7 @@ fn prepare_prompt_payload(message: &str, attachments: Option<&Value>) -> (String
     if let Some(arr) = attachments.and_then(|v| v.as_array()) {
         for att in arr {
             let Some(obj) = att.as_object() else { continue };
+            let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("file");
             let mime = obj.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
             let is_img = obj.get("type").and_then(|v| v.as_str()) == Some("image")
                 || obj.get("category").and_then(|v| v.as_str()) == Some("image")
@@ -336,10 +396,28 @@ fn prepare_prompt_payload(message: &str, attachments: Option<&Value>) -> (String
                         }));
                     }
                 }
+            } else if let Some(raw_data) = obj.get("data").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                let b64_part = if let Some(rest) = raw_data.strip_prefix("data:") {
+                    rest.split_once(";base64,").map(|(_, d)| d).unwrap_or(raw_data)
+                } else {
+                    raw_data
+                };
+                if let Some(bytes) = decode_base64_bytes(b64_part) {
+                    if let Some(saved_path) = stage_attachment_bytes(workspace_root, name, &bytes) {
+                        text_notes.push(format!(
+                            "[Lampiran berkas: {} ({} bytes) tersimpan di path absolut: `{}`. Gunakan tool `read` atau perintah shell (mis. `pdftotext` / `python3`) pada path tersebut untuk membaca seluruh isinya.]",
+                            name,
+                            bytes.len(),
+                            saved_path.to_string_lossy()
+                        ));
+                    }
+                }
             } else if let Some(content) = obj.get("content").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
-                let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("file");
+                let saved_note = stage_attachment_bytes(workspace_root, name, content.as_bytes())
+                    .map(|p| format!(" (tersimpan di `{}`)", p.to_string_lossy()))
+                    .unwrap_or_default();
                 let truncated: String = content.chars().take(12000).collect();
-                text_notes.push(format!("[Lampiran: {}]\n```\n{}\n```", name, truncated));
+                text_notes.push(format!("[Lampiran: {}{}]\n```\n{}\n```", name, saved_note, truncated));
             }
         }
     }
@@ -2975,7 +3053,7 @@ impl RpcEngineManager {
                 .get("message")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let (message, images) = prepare_prompt_payload(raw_message, body.get("attachments"));
+            let (message, images) = prepare_prompt_payload(raw_message, body.get("attachments"), &workspace_root);
             let model = body
                 .get("model")
                 .and_then(|v| v.as_str())
