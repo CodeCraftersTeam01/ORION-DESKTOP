@@ -2187,7 +2187,16 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                   existingModelIds.add(mId);
                 }
               });
-              providerMap.set(p.id, { ...existing, ...p, models: mergedModels });
+              providerMap.set(p.id, {
+                ...existing,
+                ...p,
+                baseUrl: p.baseUrl?.trim() || existing.baseUrl || '',
+                apiKey:
+                  p.apiKey?.trim() && p.apiKey !== '__cli_managed__'
+                    ? p.apiKey
+                    : existing.apiKey || p.apiKey || '',
+                models: mergedModels,
+              });
             } else {
               providerMap.set(p.id, p);
             }

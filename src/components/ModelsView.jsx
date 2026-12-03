@@ -248,11 +248,10 @@ export default function ModelsView({
         if (cleanModId === 'orion-auto' || cleanModId === 'orion auto router') return;
 
         const dedupKey = `${prov.id}::${cleanModId}`;
-        if (seenModelKeys.has(dedupKey) || seenModelKeys.has(cleanModId)) return;
+        if (seenModelKeys.has(dedupKey)) return;
         seenModelKeys.add(dedupKey);
-        seenModelKeys.add(cleanModId);
 
-        let endpointClean = 'api.orion.ai.id';
+        let endpointClean = isOfficial ? 'api.orion.ai.id' : 'custom';
         if (!isOfficial && prov.baseUrl) {
           try {
             endpointClean = prov.baseUrl.replace(/^https?:\/\//i, '').split('/')[0];
