@@ -20430,3 +20430,54 @@ svg[aria-roledescription="error"] {
   0% { background-position: 100% 0; }
   100% { background-position: -100% 0; }
 }
+
+/* Network-Loss / Model Unavailable Exponential Backoff Retry Banner */
+.ag-retry-status-banner {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.65rem;
+  padding: 0.5rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  background: rgba(245, 158, 11, 0.08);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+}
+
+.ag-retry-status-text {
+  color: var(--text-secondary);
+}
+
+.ag-retry-status-text strong {
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.ag-retry-action-btn,
+.ag-retry-cancel-btn {
+  padding: 0.22rem 0.6rem;
+  border-radius: 6px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+  transition: background 0.15s ease;
+}
+
+.ag-retry-action-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.ag-retry-cancel-btn {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.ag-retry-cancel-btn:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.06);
+}

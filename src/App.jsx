@@ -187,6 +187,14 @@ function formatWorkedDuration(msg) {
   return steps > 0 ? `Worked for ${steps} steps` : 'Worked for <1s';
 }
 
+function isTransientNetworkError(errMessage) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  if (!errMessage || typeof errMessage !== 'string') return false;
+  return /failed to fetch|network|offline|econnrefused|econnreset|etimedout|enotfound|ehostunreach|enetunreach|socket hang up|connection reset|connection refused|timeout|timed out|unavailable|overloaded|bad gateway|service unavailable|gateway timeout|\b(502|503|504|529)\b/i.test(
+    errMessage
+  );
+}
+
 function formatUserFacingError(errMessage) {
   if (!errMessage) {
     return '⚠️ **Gagal Terhubung ke Server AI**\n\nServer AI saat ini sedang tidak dapat dijangkau. Silakan periksa koneksi Anda dan coba lagi.';
@@ -3558,8 +3566,27 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
     return true;
   };
 
+  // Auto-retry countdown state for network loss / model unavailable (5 attempts, exponential backoff)
+  const [retryStatus, setRetryStatus] = useState(null); // { attempt, maxAttempts, secondsLeft, reason, prompt, attachments, skill, aiMessageId }
+  const retryIntervalRef = useRef(null);
+  const retryOnlineListenerRef = useRef(null);
+  const clearAutoRetry = useCallback(() => {
+    if (retryIntervalRef.current) {
+      clearInterval(retryIntervalRef.current);
+      retryIntervalRef.current = null;
+    }
+    if (retryOnlineListenerRef.current) {
+      window.removeEventListener('online', retryOnlineListenerRef.current);
+      retryOnlineListenerRef.current = null;
+    }
+    setRetryStatus(null);
+  }, []);
+
   // Real-time Token Streaming (with Queued Messages support while generating)
-  const handleSendMessage = async (textToSend, customAttachments = null, customSkill = undefined) => {
+  const handleSendMessage = async (textToSend, customAttachments = null, customSkill = undefined, retryOpts = null) => {
+    clearAutoRetry();
+    const retryAttempt = Number(retryOpts?.retryAttempt || 0);
+    const reuseAiMessageId = retryOpts?.reuseAiMessageId || null;
     const activeAttachments = customAttachments !== null ? customAttachments : attachments;
     const rawUserText = (textToSend !== undefined ? textToSend : input).trim();
     const effectiveSkill = customSkill !== undefined ? customSkill : activeSkill;
@@ -3698,7 +3725,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
       : (modelSupportsReasoning ? reasoningTier : null);
 
     const workStartedAt = Date.now();
-    const aiMessageId = `msg-ai-${workStartedAt}`;
+    const aiMessageId = reuseAiMessageId || `msg-ai-${workStartedAt}`;
     const initialAiMessage = {
       id: aiMessageId,
       role: 'assistant',
@@ -3715,14 +3742,29 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
     let targetSessionId = activeSessionId;
     let finalSessions = [];
 
-    setSessions((prev) => {
-      const exists = prev.some((s) => s.id === targetSessionId);
-      if (exists) {
-        finalSessions = prev.map((s) => {
-          if (s.id === targetSessionId) {
-            const isFirstMessage = (s.messages || []).length === 0;
-            const displayTitle = rawUserText || (skillName ? `/${skillName}` : (activeAttachments[0] ? `Lampiran: ${activeAttachments[0].name}` : 'Percakapan'));
-            return {
+    if (reuseAiMessageId) {
+      setSessions((prev) => {
+        finalSessions = prev.map((s) =>
+          s.id === targetSessionId
+            ? {
+                ...s,
+                messages: (s.messages || []).map((m) =>
+                  m.id === reuseAiMessageId ? { ...initialAiMessage } : m
+                ),
+              }
+            : s
+        );
+        return finalSessions;
+      });
+    } else {
+      setSessions((prev) => {
+        const exists = prev.some((s) => s.id === targetSessionId);
+        if (exists) {
+          finalSessions = prev.map((s) => {
+            if (s.id === targetSessionId) {
+              const isFirstMessage = (s.messages || []).length === 0;
+              const displayTitle = rawUserText || (skillName ? `/${skillName}` : (activeAttachments[0] ? `Lampiran: ${activeAttachments[0].name}` : 'Percakapan'));
+              return {
               ...s,
               title: isFirstMessage
                 ? displayTitle.length > 24
@@ -3751,6 +3793,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
       persistSessionsLightweight(finalSessions);
       return finalSessions;
     });
+    }
 
     // Immediate sync to server so ~/.orion/sessions.json has the user message and initial bubble
     isSyncingSessionsRef.current = true;
@@ -4226,7 +4269,70 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
         return;
       }
 
-      const errorContent = formatUserFacingError(err.message);
+      const MAX_AUTO_RETRIES = 5;
+      if (isTransientNetworkError(err.message) && retryAttempt < MAX_AUTO_RETRIES) {
+        const nextAttempt = retryAttempt + 1;
+        const delaySecs = 3 * Math.pow(2, retryAttempt); // 3s, 6s, 12s, 24s, 48s
+        const retryPayload = {
+          attempt: nextAttempt,
+          maxAttempts: MAX_AUTO_RETRIES,
+          secondsLeft: delaySecs,
+          reason: typeof navigator !== 'undefined' && navigator.onLine === false
+            ? 'Jaringan terputus'
+            : 'Model unavailable',
+          prompt: rawUserText,
+          attachments: activeAttachments,
+          skill: effectiveSkill,
+          aiMessageId,
+        };
+
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === targetSessionId
+              ? {
+                  ...s,
+                  messages: (s.messages || []).map((m) =>
+                    m.id === aiMessageId
+                      ? {
+                          ...m,
+                          content: '',
+                          isRetrying: true,
+                        }
+                      : m
+                  ),
+                }
+              : s
+          )
+        );
+
+        setRetryStatus(retryPayload);
+
+        let remaining = delaySecs;
+        const triggerNow = () => {
+          clearAutoRetry();
+          handleSendMessage(rawUserText, activeAttachments, effectiveSkill, {
+            retryAttempt: nextAttempt,
+            reuseAiMessageId: aiMessageId,
+          });
+        };
+
+        retryOnlineListenerRef.current = triggerNow;
+        window.addEventListener('online', triggerNow);
+
+        retryIntervalRef.current = setInterval(() => {
+          remaining -= 1;
+          if (remaining <= 0) {
+            triggerNow();
+          } else {
+            setRetryStatus((prev) => (prev ? { ...prev, secondsLeft: remaining } : null));
+          }
+        }, 1000);
+        return;
+      }
+
+      const errorContent = isTransientNetworkError(err.message)
+        ? `⚠️ **Model Unavailable**\n\nGagal terhubung setelah ${MAX_AUTO_RETRIES} percobaan otomatis. Periksa koneksi jaringan Anda lalu coba lagi.`
+        : formatUserFacingError(err.message);
 
       setSessions((prev) =>
         prev.map((s) => {
@@ -4234,7 +4340,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
             return {
               ...s,
               messages: (s.messages || []).map((m) =>
-                m.id === aiMessageId ? { ...m, content: errorContent } : m
+                m.id === aiMessageId ? { ...m, content: errorContent, isRetrying: false } : m
               ),
             };
           }
@@ -5497,6 +5603,58 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                                     })()
                                   )}
                                     </>
+                                  )}
+                                  {retryStatus && retryStatus.aiMessageId === msg.id && (
+                                    <div className="ag-retry-status-banner" role="status" aria-live="polite">
+                                      <span className="ag-live-activity-dots" aria-hidden="true">
+                                        <span /><span /><span /><span />
+                                      </span>
+                                      <span className="ag-retry-status-text">
+                                        {retryStatus.reason} · Retrying in <strong>{retryStatus.secondsLeft}s</strong> ({retryStatus.attempt}/{retryStatus.maxAttempts})
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="ag-retry-action-btn"
+                                        onClick={() => {
+                                          const st = retryStatus;
+                                          clearAutoRetry();
+                                          handleSendMessage(st.prompt, st.attachments, st.skill, {
+                                            retryAttempt: st.attempt,
+                                            reuseAiMessageId: st.aiMessageId,
+                                          });
+                                        }}
+                                      >
+                                        Coba Sekarang
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="ag-retry-cancel-btn"
+                                        onClick={() => {
+                                          const targetId = retryStatus.aiMessageId;
+                                          clearAutoRetry();
+                                          setSessions((prev) =>
+                                            prev.map((s) =>
+                                              s.id === activeSessionId
+                                                ? {
+                                                    ...s,
+                                                    messages: (s.messages || []).map((m) =>
+                                                      m.id === targetId
+                                                        ? {
+                                                            ...m,
+                                                            isRetrying: false,
+                                                            content: '⚠️ **Model Unavailable**\n\nPercobaan ulang dibatalkan. Periksa koneksi jaringan Anda lalu coba lagi.',
+                                                          }
+                                                        : m
+                                                    ),
+                                                  }
+                                                : s
+                                            )
+                                          );
+                                        }}
+                                      >
+                                        Batal
+                                      </button>
+                                    </div>
                                   )}
                                   {isActivelyStreamingMsg && (() => {
                                     const hasRunningThought = Array.isArray(msg.timeline)

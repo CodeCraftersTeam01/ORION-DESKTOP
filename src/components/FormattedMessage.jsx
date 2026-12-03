@@ -343,10 +343,22 @@ export function cleanIndonesianFormatting(text) {
 function repairGluedMarkdownTables(text) {
   if (!text || typeof text !== 'string') return text;
 
-  // 0. Normalize delimiters that lack pipes (e.g. "No | Nama File | Ukuran\n--------" -> "| No | Nama File | Ukuran |\n| --- | --- | --- |")
-  let result = text.replace(
+  // 0a. Collapse blank lines between consecutive pipe-delimited markdown table lines
+  // (e.g. "| Col1 | Col2 |\n\n| --- | ---: |\n\n| Val1 | Val2 |")
+  let result = text;
+  let prevCollapsed = '';
+  while (prevCollapsed !== result) {
+    prevCollapsed = result;
+    result = result.replace(
+      /(^|\n)([ \t]*\|[^\n]*\|[ \t]*)\n[ \t]*\n+([ \t]*\|[^\n]*\|[ \t]*)(?=\n|$)/g,
+      '$1$2\n$3'
+    );
+  }
+
+  // 0b. Normalize delimiters that lack pipes (e.g. "No | Nama File | Ukuran\n--------" -> "| No | Nama File | Ukuran |\n| --- | --- | --- |")
+  result = result.replace(
     /(^|\n)([^\n|]*\|[^\n]*)\n\s*(-{3,})\s*(?=\n|$)/g,
-    (m, pre, header, dashes) => {
+    (m, pre, header) => {
       const headerClean = header.trim().replace(/^\|+/, '').replace(/\|+$/, '');
       const cells = headerClean.split('|').map((c) => c.trim());
       if (cells.length >= 2) {
@@ -371,6 +383,14 @@ function repairGluedMarkdownTables(text) {
   while ((match = delimRegex.exec(result)) !== null) {
     const delimFull = match[0];
     const delimIndex = match.index;
+
+    // If this delimiter is already on its own clean line (normal GFM table), skip glued-table unpacking
+    const charBefore = delimIndex > 0 ? result[delimIndex - 1] : '\n';
+    const afterDelimPos = delimIndex + delimFull.length;
+    const restOfLine = result.slice(afterDelimPos, result.indexOf('\n', afterDelimPos) === -1 ? result.length : result.indexOf('\n', afterDelimPos));
+    if (charBefore === '\n' && restOfLine.trim() === '') {
+      continue;
+    }
 
     // Extract columns from delimiter
     const delimCols = delimFull
