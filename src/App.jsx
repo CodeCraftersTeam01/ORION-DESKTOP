@@ -5498,6 +5498,20 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                                   )}
                                     </>
                                   )}
+                                  {isActivelyStreamingMsg && (() => {
+                                    const hasRunningThought = Array.isArray(msg.timeline)
+                                      ? msg.timeline.some((it) => it.kind === 'thought' && it.isStreaming)
+                                      : Boolean(msg.isThinking);
+                                    const liveStatusLabel = hasRunningThought ? 'Thinking...' : 'Working...';
+                                    return (
+                                      <div className="ag-live-activity-footer" aria-live="polite">
+                                        <span className="ag-live-activity-dots" aria-hidden="true">
+                                          <span /><span /><span /><span />
+                                        </span>
+                                        <span className="ag-live-activity-label">{liveStatusLabel}</span>
+                                      </div>
+                                    );
+                                  })()}
                                 </>
                               );
                             })()}
@@ -5521,7 +5535,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                       )}
 
                       {/* Action Bar for AI Message */}
-                      {msg.role === 'assistant' && (msg.content !== '' || msg.aborted) && (
+                      {msg.role === 'assistant' && !(isGenerating && isLast) && (msg.content !== '' || msg.aborted) && (
                         <div className="message-actions-bar">
                           {msg.isVisionTask && (
                             <span
