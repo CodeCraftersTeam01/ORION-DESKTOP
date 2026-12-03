@@ -218,17 +218,269 @@ impl ConfigStore {
     // PROVIDERS & MODELS
     // =========================================================================
 
+    fn parse_cli_models_yml(&self) -> Vec<Value> {
+        let Some(home) = dirs::home_dir() else {
+            return Vec::new();
+        };
+        let yml_path = home.join(".orion-cli").join("agent").join("models.yml");
+        let Ok(content) = fs::read_to_string(&yml_path) else {
+            return Vec::new();
+        };
+
+        let unquote = |raw: &str| -> String {
+            let t = raw.trim();
+            if (t.starts_with('"') && t.ends_with('"') && t.len() >= 2)
+                || (t.starts_with('\'') && t.ends_with('\'') && t.len() >= 2)
+            {
+                t[1..t.len() - 1].to_string()
+            } else {
+                t.to_string()
+            }
+        };
+
+        let mut results: Vec<Value> = Vec::new();
+        let mut in_providers = false;
+        let mut current_id: Option<String> = None;
+        let mut current_base_url = String::new();
+        let mut current_api_key = String::new();
+        let mut current_api_type = String::from("openai-completions");
+        let mut current_models: Vec<Value> = Vec::new();
+        let mut in_models = false;
+
+        let flush = |results: &mut Vec<Value>,
+                     current_id: &mut Option<String>,
+                     current_base_url: &mut String,
+                     current_api_key: &mut String,
+                     current_api_type: &mut String,
+                     current_models: &mut Vec<Value>| {
+            if let Some(pid) = current_id.take() {
+                let pretty_name = pid
+                    .split(['-', '_'])
+                    .filter(|s| !s.is_empty())
+                    .map(|w| {
+                        let mut chars = w.chars();
+                        match chars.next() {
+                            Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                            None => String::new(),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                results.push(json!({
+                    "id": format!("cli-{}", pid),
+                    "cliProviderId": pid,
+                    "name": format!("{} (CLI)", pretty_name),
+                    "baseUrl": current_base_url.clone(),
+                    "apiKey": current_api_key.clone(),
+                    "apiType": current_api_type.clone(),
+                    "fromCliAuth": true,
+                    "models": current_models.clone(),
+                }));
+            }
+            current_base_url.clear();
+            current_api_key.clear();
+            *current_api_type = String::from("openai-completions");
+            current_models.clear();
+        };
+
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = line.len() - line.trim_start().len();
+
+            if indent == 0 {
+                if trimmed == "providers:" {
+                    in_providers = true;
+                } else {
+                    flush(
+                        &mut results,
+                        &mut current_id,
+                        &mut current_base_url,
+                        &mut current_api_key,
+                        &mut current_api_type,
+                        &mut current_models,
+                    );
+                    in_providers = false;
+                }
+                continue;
+            }
+            if !in_providers {
+                continue;
+            }
+
+            // Provider key at indent 2 (e.g. "  custom-openai:")
+            if indent == 2 && trimmed.ends_with(':') && !trimmed.starts_with('-') {
+                flush(
+                    &mut results,
+                    &mut current_id,
+                    &mut current_base_url,
+                    &mut current_api_key,
+                    &mut current_api_type,
+                    &mut current_models,
+                );
+                current_id = Some(trimmed.trim_end_matches(':').trim().to_string());
+                in_models = false;
+                continue;
+            }
+
+            if current_id.is_none() {
+                continue;
+            }
+
+            if indent == 4 && trimmed == "models:" {
+                in_models = true;
+                continue;
+            }
+
+            if indent == 4 && !trimmed.starts_with('-') {
+                in_models = false;
+                if let Some((k, v)) = trimmed.split_once(':') {
+                    match k.trim() {
+                        "baseUrl" => current_base_url = unquote(v),
+                        "apiKey" => current_api_key = unquote(v),
+                        "api" => current_api_type = unquote(v),
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+
+            if in_models {
+                if let Some(rest) = trimmed.strip_prefix("- id:") {
+                    let mid = unquote(rest);
+                    if !mid.is_empty() {
+                        current_models.push(json!({
+                            "id": mid,
+                            "name": mid,
+                            "enabled": true,
+                            "fromCli": true
+                        }));
+                    }
+                } else if let Some(rest) = trimmed.strip_prefix("reasoning:") {
+                    if let Some(last) = current_models.last_mut() {
+                        if let Some(obj) = last.as_object_mut() {
+                            obj.insert("reasoning".to_string(), json!(rest.trim() == "true"));
+                        }
+                    }
+                }
+            }
+        }
+
+        flush(
+            &mut results,
+            &mut current_id,
+            &mut current_base_url,
+            &mut current_api_key,
+            &mut current_api_type,
+            &mut current_models,
+        );
+
+        results
+    }
+
+    fn merge_cli_models_into_providers(&self, mut providers: Vec<Value>) -> Vec<Value> {
+        let cli_providers = self.parse_cli_models_yml();
+        if cli_providers.is_empty() {
+            return providers;
+        }
+
+        let norm = |s: &str| -> String {
+            s.to_lowercase()
+                .trim_start_matches("cli-")
+                .replace(['_', ' '], "-")
+        };
+
+        for cli_p in cli_providers {
+            let cli_pid = cli_p
+                .get("cliProviderId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let cli_base = cli_p.get("baseUrl").and_then(Value::as_str).unwrap_or("");
+            let cli_key = cli_p.get("apiKey").and_then(Value::as_str).unwrap_or("");
+            let cli_models = cli_p
+                .get("models")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+
+            let cli_norm = norm(cli_pid);
+            let mut matched = false;
+
+            for prov in providers.iter_mut() {
+                let p_id = prov.get("id").and_then(Value::as_str).unwrap_or("");
+                let p_cli_id = prov.get("cliProviderId").and_then(Value::as_str).unwrap_or("");
+                let p_name = prov.get("name").and_then(Value::as_str).unwrap_or("");
+                let p_base = prov.get("baseUrl").and_then(Value::as_str).unwrap_or("");
+
+                let is_match = (!p_cli_id.is_empty() && norm(p_cli_id) == cli_norm)
+                    || norm(p_id) == cli_norm
+                    || (cli_norm == "orion-ai" && (p_id == "orion" || norm(p_id) == "orion-ai"))
+                    || (!cli_base.is_empty() && !p_base.is_empty() && p_base.trim_end_matches('/') == cli_base.trim_end_matches('/'))
+                    || norm(p_name).starts_with(&cli_norm);
+
+                if !is_match {
+                    continue;
+                }
+                matched = true;
+                let p_base_empty = p_base.trim().is_empty();
+
+                if let Some(obj) = prov.as_object_mut() {
+                    if p_base_empty && !cli_base.is_empty() {
+                        obj.insert("baseUrl".to_string(), json!(cli_base));
+                    }
+                    let existing_key = obj.get("apiKey").and_then(Value::as_str).unwrap_or("").trim();
+                    if (existing_key.is_empty() || existing_key == "__cli_managed__") && !cli_key.is_empty() {
+                        obj.insert("apiKey".to_string(), json!(cli_key));
+                    }
+
+                    let mut merged_models = obj
+                        .get("models")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut seen: HashSet<String> = merged_models
+                        .iter()
+                        .filter_map(|m| {
+                            m.as_str()
+                                .or_else(|| m.get("id").and_then(Value::as_str))
+                                .map(|s| s.to_lowercase())
+                        })
+                        .collect();
+
+                    for cm in &cli_models {
+                        if let Some(cid) = cm.get("id").and_then(Value::as_str) {
+                            if seen.insert(cid.to_lowercase()) {
+                                merged_models.push(cm.clone());
+                            }
+                        }
+                    }
+                    obj.insert("models".to_string(), Value::Array(merged_models));
+                }
+                break;
+            }
+
+            if !matched && !cli_models.is_empty() {
+                providers.push(cli_p);
+            }
+        }
+
+        providers
+    }
+
     pub fn get_providers(&self) -> Value {
         let saved_key = self.saved_api_key();
 
         if let Some(data) = self.read_json("providers.json") {
             if let Some(providers) = data.get("providers").and_then(Value::as_array) {
                 if !providers.is_empty() {
+                    let merged = self.merge_cli_models_into_providers(providers.clone());
                     let active_provider_id = data
                         .get("activeProviderId")
                         .cloned()
                         .unwrap_or_else(|| {
-                            providers
+                            merged
                                 .first()
                                 .and_then(|p| p.get("id"))
                                 .cloned()
@@ -245,7 +497,7 @@ impl ConfigStore {
 
                     return json!({
                         "success": true,
-                        "providers": providers,
+                        "providers": merged,
                         "activeProviderId": active_provider_id,
                         "selectedModel": selected_model,
                         "reasoningTier": reasoning_tier,
@@ -255,7 +507,7 @@ impl ConfigStore {
             }
         }
 
-        let default_providers = vec![json!({
+        let default_providers = self.merge_cli_models_into_providers(vec![json!({
             "id": "orion",
             "templateId": "orion",
             "name": "Orion AI (Official)",
@@ -265,7 +517,7 @@ impl ConfigStore {
             "requiresApiKey": true,
             "hideBaseUrl": true,
             "models": []
-        })];
+        })]);
 
         json!({
             "success": true,
@@ -354,13 +606,65 @@ impl ConfigStore {
     }
 
     pub async fn fetch_provider_models(&self, body: &Value) -> Value {
-        let raw_base_url = body
+        let cli_providers = self.parse_cli_models_yml();
+        let req_base_url = body
             .get("baseUrl")
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or("");
+        let req_provider_id = body
+            .get("providerId")
+            .or_else(|| body.get("id"))
+            .or_else(|| body.get("cliProviderId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+
+        // Find matching CLI models.yml entry as credential/model fallback
+        let cli_match = cli_providers.iter().find(|cp| {
+            let cp_id = cp.get("cliProviderId").and_then(Value::as_str).unwrap_or("");
+            let cp_base = cp.get("baseUrl").and_then(Value::as_str).unwrap_or("");
+            (!req_base_url.is_empty()
+                && !cp_base.is_empty()
+                && cp_base.trim_end_matches('/') == req_base_url.trim_end_matches('/'))
+                || (!req_provider_id.is_empty()
+                    && (cp_id.eq_ignore_ascii_case(req_provider_id)
+                        || format!("cli-{cp_id}").eq_ignore_ascii_case(req_provider_id)))
+        });
+
+        let cli_fallback_models = || -> Option<Value> {
+            let models = cli_match
+                .and_then(|cp| cp.get("models"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if models.is_empty() {
+                None
+            } else {
+                Some(json!({
+                    "success": true,
+                    "count": models.len(),
+                    "models": models,
+                    "source": "cli_models_yml"
+                }))
+            }
+        };
+
+        let raw_base_url = if !req_base_url.is_empty() {
+            req_base_url.to_string()
+        } else {
+            cli_match
+                .and_then(|cp| cp.get("baseUrl"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
 
         if raw_base_url.is_empty() {
+            if let Some(fb) = cli_fallback_models() {
+                return fb;
+            }
             return json!({
                 "success": false,
                 "models": [],
@@ -389,6 +693,14 @@ impl ConfigStore {
             .map(str::trim)
             .filter(|k| !k.is_empty() && *k != "__cli_managed__")
             .map(ToString::to_string)
+            .or_else(|| {
+                cli_match
+                    .and_then(|cp| cp.get("apiKey"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                    .map(ToString::to_string)
+            })
             .unwrap_or_else(|| self.saved_api_key());
 
         let mut req = self
@@ -402,6 +714,9 @@ impl ConfigStore {
         let resp = match req.send().await {
             Ok(r) => r,
             Err(err) => {
+                if let Some(fb) = cli_fallback_models() {
+                    return fb;
+                }
                 return json!({
                     "success": false,
                     "models": [],
@@ -414,6 +729,9 @@ impl ConfigStore {
         let text = match resp.text().await {
             Ok(t) => t,
             Err(err) => {
+                if let Some(fb) = cli_fallback_models() {
+                    return fb;
+                }
                 return json!({
                     "success": false,
                     "models": [],
@@ -423,6 +741,9 @@ impl ConfigStore {
         };
 
         if !status.is_success() {
+            if let Some(fb) = cli_fallback_models() {
+                return fb;
+            }
             let preview: String = text.chars().take(240).collect();
             return json!({
                 "success": false,

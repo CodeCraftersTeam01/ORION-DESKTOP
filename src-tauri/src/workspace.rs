@@ -606,6 +606,40 @@ impl WorkspaceManager {
         })
     }
 
+    pub fn open_external_url(&self, url: &str) -> Value {
+        let trimmed = url.trim();
+        if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+            return json!({
+                "success": false,
+                "message": "URL harus diawali http:// atau https://."
+            });
+        }
+
+        #[cfg(target_os = "macos")]
+        let spawn_res = std::process::Command::new("open").arg(trimmed).spawn();
+
+        #[cfg(target_os = "linux")]
+        let spawn_res = std::process::Command::new("xdg-open").arg(trimmed).spawn();
+
+        #[cfg(target_os = "windows")]
+        let spawn_res = {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "", trimmed])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+        };
+
+        match spawn_res {
+            Ok(_) => json!({ "success": true, "url": trimmed }),
+            Err(err) => json!({
+                "success": false,
+                "message": format!("Gagal membuka tautan di browser: {err}")
+            }),
+        }
+    }
+
     pub async fn git_status(&self, root: Option<&str>) -> Value {
         let Some(root_path) = self.resolve_workspace_root(root) else {
             return json!({

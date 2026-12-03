@@ -249,6 +249,10 @@ async fn api_dispatch(
             let file = str_from_query_or_body(&query, &body_val, &["file", "path"]).unwrap_or_default();
             Ok(state.workspace.read_file(root.as_deref(), &file))
         }
+        ("POST", "/api/workspace/open-url") => {
+            let url = str_from_body(&body_val, &["url", "href", "path"]).unwrap_or_default();
+            Ok(state.workspace.open_external_url(&url))
+        }
         ("GET", "/api/workspace/git/status") | ("GET", "/api/workspace/git-review") => {
             let root = str_from_query_or_body(&query, &body_val, &["root", "workspaceRoot", "cwd"]);
             Ok(state.workspace.git_status(root.as_deref()).await)

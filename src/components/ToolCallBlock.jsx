@@ -453,7 +453,24 @@ function ToolCallBlock({
     );
   }
 
-  const canOpenFile = isFileTool && Boolean(fullPath) && typeof onOpenFile === 'function';
+  const isExternalUrl = /^https?:\/\//i.test(String(fullPath || '').trim());
+  const canOpenFile = isFileTool && Boolean(fullPath) && !isExternalUrl && typeof onOpenFile === 'function';
+  const canOpenUrl = isExternalUrl;
+
+  const handleOpenExternalUrl = (e) => {
+    e.stopPropagation();
+    const targetUrl = String(fullPath || '').trim();
+    if (!targetUrl) return;
+    fetch('/api/workspace/open-url', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: targetUrl }),
+    }).catch(() => {
+      try {
+        window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      } catch {}
+    });
+  };
 
   return (
     <div className={`ag-tool-item status-${status} ${isExpanded ? 'is-expanded' : ''}`}>
@@ -488,6 +505,27 @@ function ToolCallBlock({
                 onOpenFile(fullPath);
               }}
               title={`Buka ${fullPath}`}
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                margin: 0,
+                font: 'inherit',
+                color: 'inherit',
+                cursor: 'pointer',
+                textDecoration: 'underline',
+                textDecorationStyle: 'dotted',
+                textUnderlineOffset: '2px',
+              }}
+            >
+              {displayTarget}
+            </button>
+          ) : canOpenUrl ? (
+            <button
+              type="button"
+              className="ag-tool-target is-file is-clickable"
+              onClick={handleOpenExternalUrl}
+              title={`Buka tautan di browser: ${fullPath}`}
               style={{
                 background: 'none',
                 border: 'none',
