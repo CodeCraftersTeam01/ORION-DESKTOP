@@ -1,5 +1,11 @@
 # Changelog
 
+## [v1.0.2] - 2026-12-04
+
+### Perbaikan
+- **Auto-Update Restart Anti-Hang (macOS, Windows, Linux)**: Mematikan worker RPC/workspace dengan timeout aman sebelum restart, menjalankan `app.restart()` pada main thread (macOS & Linux), serta menyerahkan relaunch ke installer MSI/NSIS di Windows agar tidak terjadi *Not Responding* atau race condition.
+- **Pelaporan Error Pemeriksaan Pembaruan**: Menampilkan pesan error spesifik (termasuk HTTP 404 jika rilis tidak dapat diakses) di halaman **Pembaruan Sistem** beserta tombol **Coba Lagi** dan **Unduh Manual**.
+
 ## [v1.0.1] - 2026-12-04
 
 ### Fitur Baru

@@ -446,9 +446,13 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<AppState>() {
+                state.workspace.shutdown_all();
                 tauri::async_runtime::block_on(async {
-                    state.rpc.shutdown_all().await;
-                    state.workspace.shutdown_all();
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_millis(600),
+                        state.rpc.shutdown_all(),
+                    )
+                    .await;
                 });
             }
         }

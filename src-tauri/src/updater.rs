@@ -6,7 +6,7 @@ use chrono::Utc;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
 
 const GITHUB_OWNER: &str = "CodeCraftersTeam01";
@@ -81,6 +81,10 @@ impl UpdateManager {
                 .json::<Vec<GitHubRelease>>()
                 .await
                 .map_err(|e| format!("Gagal membaca data rilis GitHub: {}", e)),
+            Ok(resp) if resp.status().as_u16() == 404 => Err(
+                "Repositori rilis tidak dapat diakses (HTTP 404). Pastikan repositori GitHub bersifat Public."
+                    .to_string(),
+            ),
             Ok(resp) => Err(format!(
                 "GitHub API mengembalikan status {}",
                 resp.status().as_u16()
@@ -289,8 +293,24 @@ impl UpdateManager {
 
                 let app_restart = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(900)).await;
-                    app_restart.restart();
+                    if let Some(state) = app_restart.try_state::<crate::AppState>() {
+                        state.workspace.shutdown_all();
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(500),
+                            state.rpc.shutdown_all(),
+                        )
+                        .await;
+                    }
+                    // On Windows, the MSI/NSIS passive installer closes and relaunches the app itself.
+                    // Calling app.restart() on Windows can race with the installer replacing the executable.
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        tokio::time::sleep(Duration::from_millis(450)).await;
+                        let app_main = app_restart.clone();
+                        let _ = app_restart.run_on_main_thread(move || {
+                            app_main.restart();
+                        });
+                    }
                 });
 
                 json!({

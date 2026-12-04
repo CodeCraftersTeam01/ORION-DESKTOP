@@ -134,18 +134,24 @@ export default function UpdateCheckView({
                   <span className="update-status-title">Pembaruan Berhasil Dipasang</span>
                   <p className="update-status-desc">
                     {updateResult.restarting
-                      ? `Versi terbaru v${String(updateResult.currentVersion || '').replace(/^v+/i, '')} telah terpasang. Server sedang memuat ulang otomatis.`
+                      ? `Versi terbaru v${String(updateResult.currentVersion || '').replace(/^v+/i, '')} telah terpasang. Aplikasi sedang dimulai ulang...`
                       : `Versi terbaru v${String(updateResult.currentVersion || '').replace(/^v+/i, '')} telah terpasang. Muat ulang halaman untuk menerapkan perubahan.`}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => window.location.reload()}
+                onClick={() => {
+                  if (updateResult.restarting && window.__TAURI__?.core?.invoke) {
+                    window.__TAURI__.core.invoke('plugin:process|restart').catch(() => window.location.reload());
+                  } else {
+                    window.location.reload();
+                  }
+                }}
                 className="btn-update-primary"
               >
                 <RotateCcw size={13} />
-                Muat Ulang
+                {updateResult.restarting ? 'Mulai Ulang' : 'Muat Ulang'}
               </button>
             </div>
           ) : isUpdating ? (
@@ -159,20 +165,22 @@ export default function UpdateCheckView({
                 </div>
               </div>
             </div>
-          ) : updateError ? (
-            /* CASE C: Update Failed */
+          ) : updateError || (updateInfo && updateInfo.success === false && updateInfo.error) ? (
+            /* CASE C: Update / Check Failed */
             <div className="update-status-row is-error">
               <div className="update-status-left">
                 <AlertCircle size={16} className="update-icon-error" />
                 <div className="update-status-text-wrap">
-                  <span className="update-status-title">Pembaruan Belum Berhasil</span>
-                  <p className="update-status-desc">{updateError}</p>
+                  <span className="update-status-title">
+                    {updateError ? 'Pembaruan Belum Berhasil' : 'Gagal Memeriksa Pembaruan'}
+                  </span>
+                  <p className="update-status-desc">{updateError || updateInfo.error}</p>
                 </div>
               </div>
               <div className="update-action-group">
                 <button
                   type="button"
-                  onClick={onPerformUpdate}
+                  onClick={updateError ? onPerformUpdate : () => onCheckUpdates && onCheckUpdates(true)}
                   className="btn-update-primary"
                 >
                   <RefreshCw size={13} />
@@ -184,7 +192,7 @@ export default function UpdateCheckView({
                   rel="noopener noreferrer"
                   className="btn-update-secondary"
                 >
-                  Unduh Manual
+                  {updateError ? 'Unduh Manual' : 'GitHub'}
                   <ExternalLink size={11} />
                 </a>
               </div>
