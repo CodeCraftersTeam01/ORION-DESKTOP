@@ -79,6 +79,6 @@ jobs:
           tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
           releaseName: "Orion Desktop ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}"
           releaseBody: 'Automated cross-platform release of **Orion Desktop** for macOS (Apple Silicon & Intel), Windows, and Linux.'
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

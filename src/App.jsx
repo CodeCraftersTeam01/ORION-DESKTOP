@@ -53,6 +53,7 @@ import {
 } from 'lucide-react';
 import AuroraBackground from './components/AuroraBackground';
 import OrionLogo from './components/OrionLogo';
+import OrionMascot from './components/OrionMascot';
 import LoginPage from './components/LoginPage';
 import WorkspaceSidePane from './components/WorkspaceSidePane';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -5215,7 +5216,10 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                 <div className="max-wave-ambient" />
                 {maxWaveNonce > 0 && (
                   <>
-                    <MaxPixelWaveOverlay triggerNonce={maxWaveNonce} />
+                    <MaxPixelWaveOverlay
+                      triggerNonce={maxWaveNonce}
+                      isCentered={isTrulyEmptyChat}
+                    />
                     <div key={maxWaveNonce} className="max-wave-flash" />
                   </>
                 )}
@@ -5295,8 +5299,8 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
             >
               {isTrulyEmptyChat ? (
                 <div className="welcome-hero-container is-desktop-centered">
-                  <div className="welcome-logo-badge is-desktop-compact">
-                    <OrionLogo size="md" isGenerating={isGenerating} />
+                  <div className="welcome-logo-badge is-desktop-compact is-mascot-badge">
+                    <OrionMascot isTyping={input.trim().length > 0} isGenerating={isGenerating} />
                   </div>
 
                   <div className="welcome-titles-wrapper is-desktop-compact">
@@ -5760,7 +5764,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
           onStop={handleStopGeneration}
           onStartVoiceCall={handleStartVoiceCalling}
           isGenerating={isGenerating}
-          isCentered={false}
+          isCentered={isTrulyEmptyChat}
           isHiddenDashboard={false}
           selectedModel={selectedModel}
           setSelectedModel={handleModelChange}

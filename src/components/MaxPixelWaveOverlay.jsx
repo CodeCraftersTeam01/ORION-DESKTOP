@@ -32,8 +32,46 @@ function lowerBound(arr, target) {
   return lo;
 }
 
-const MaxPixelWaveOverlay = React.memo(function MaxPixelWaveOverlay({ triggerNonce = 0 }) {
+const MaxPixelWaveOverlay = React.memo(function MaxPixelWaveOverlay({
+  triggerNonce = 0,
+  isCentered = false,
+}) {
   const canvasRef = useRef(null);
+
+  // Keep .max-wave-ambient synced with actual .chat-input-box position when switching idle <-> active chat
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const parent = canvas?.parentElement;
+    if (!parent) return undefined;
+
+    const syncOrigin = () => {
+      const rect = parent.getBoundingClientRect();
+      const inputEl =
+        parent.parentElement?.querySelector('.chat-input-box') ||
+        document.querySelector('.chat-input-box');
+      if (inputEl && rect.width > 0 && rect.height > 0) {
+        const inputRect = inputEl.getBoundingClientRect();
+        if (inputRect.width > 0 && inputRect.height > 0) {
+          const ox = inputRect.left + inputRect.width * 0.5 - rect.left;
+          const oy = inputRect.top + inputRect.height * 0.5 - rect.top;
+          parent.style.setProperty('--max-wave-ox', `${ox.toFixed(1)}px`);
+          parent.style.setProperty('--max-wave-oy', `${oy.toFixed(1)}px`);
+          return;
+        }
+      }
+      parent.style.setProperty('--max-wave-ox', '50%');
+      parent.style.setProperty('--max-wave-oy', isCentered ? '50%' : `${Math.max(0, rect.height - 72)}px`);
+    };
+
+    const rafId = window.requestAnimationFrame(syncOrigin);
+    const settleTimer = setTimeout(syncOrigin, 380);
+    window.addEventListener('resize', syncOrigin, { passive: true });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      clearTimeout(settleTimer);
+      window.removeEventListener('resize', syncOrigin);
+    };
+  }, [isCentered]);
 
   useEffect(() => {
     if (!triggerNonce) return;
@@ -55,13 +93,29 @@ const MaxPixelWaveOverlay = React.memo(function MaxPixelWaveOverlay({ triggerNon
     canvas.width = width;
     canvas.height = height;
 
+    // Dynamically anchor sonic beam & wave impact to the EXACT center of .chat-input-box
+    // (centered in idle mode, docked at bottom in active chat mode)
+    const inputEl =
+      parent.parentElement?.querySelector('.chat-input-box') ||
+      document.querySelector('.chat-input-box');
+    let ox = width * 0.5;
+    let oy = height - 46;
+    if (inputEl) {
+      const inputRect = inputEl.getBoundingClientRect();
+      if (inputRect.width > 0 && inputRect.height > 0) {
+        ox = inputRect.left + inputRect.width * 0.5 - rect.left;
+        oy = inputRect.top + inputRect.height * 0.5 - rect.top;
+      }
+    }
+    parent.style.setProperty('--max-wave-ox', `${ox.toFixed(1)}px`);
+    parent.style.setProperty('--max-wave-oy', `${oy.toFixed(1)}px`);
+
     const cell = 14;
     const tile = 12;
     const cols = Math.ceil(width / cell);
     const rows = Math.ceil(height / cell);
-    const ox = width * 0.5;
-    const oy = height - 46;
-    const maxDist = Math.hypot(Math.max(ox, width - ox), oy) + 120;
+    const maxDist =
+      Math.hypot(Math.max(ox, width - ox), Math.max(oy, height - oy)) + 120;
     const bandWidth = 170;
     const invBand = 1 / bandWidth;
     const durationMs = 1120;

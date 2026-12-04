@@ -22,6 +22,10 @@ import {
   ChevronUp,
   Plus,
   HelpCircle,
+  Code2,
+  Briefcase,
+  Mic,
+  ShieldCheck,
 } from 'lucide-react';
 import { processFile, formatFileSize } from '../utils/fileHelpers';
 import ModelSelector from './ModelSelector';
@@ -674,19 +678,8 @@ export default function ChatInput({
         </div>
       )}
 
-      {/* Top Bar: Project Selector */}
-      <div className={`chat-input-top-bar ${showSlashMenu ? 'is-dimmed' : ''}`}>
-        <ProjectSelector
-          projectPath={projectPath}
-          projectName={projectName}
-          onOpenModal={onOpenProjectModal}
-          onClearProject={onClearProject}
-          disabled={isGenerating}
-        />
-      </div>
-
       <div
-        className={`chat-input-box ${isDragging ? 'is-drag-over' : ''} ${showSlashMenu ? 'has-slash-menu' : ''} ${reasoningTier === 'max' ? 'is-max-cosmic' : ''} ${isMultiline ? 'is-multiline' : ''}`}
+        className={`chat-input-box is-idle-card ${isCentered ? 'is-idle-centered' : 'is-docked-card'} ${isDragging ? 'is-drag-over' : ''} ${showSlashMenu ? 'has-slash-menu' : ''} ${reasoningTier === 'max' ? 'is-max-cosmic' : ''} ${isMultiline ? 'is-multiline' : ''}`}
         onClick={() => textareaRef.current?.focus()}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -703,20 +696,6 @@ export default function ChatInput({
               <span className="cosmic-px-col" />
               <span className="cosmic-px-col" />
               <span className="cosmic-px-col" />
-            </div>
-            <div className="cosmic-pixel-sparks" aria-hidden="true">
-              <span className="cosmic-px-spark" />
-              <span className="cosmic-px-spark" />
-              <span className="cosmic-px-spark" />
-              <span className="cosmic-px-spark" />
-              <span className="cosmic-px-spark" />
-              <span className="cosmic-px-spark" />
-              <span className="cosmic-px-spark" />
-              <span className="cosmic-px-spark" />
-              <span className="cosmic-px-spark" />
-              <span className="cosmic-px-spark" />
-              <span className="cosmic-px-spark" />
-              <span className="cosmic-px-spark" />
             </div>
           </>
         )}
@@ -809,37 +788,56 @@ export default function ChatInput({
           </div>
         )}
 
-        {/* Input Controls Row (Image 2 style) */}
-        <div className="chat-input-controls-row">
-          {/* Paperclip Attachment Button (Left) */}
-          <button
-            type="button"
-            className="btn-attach-file"
-            onClick={(e) => {
-              e.stopPropagation();
-              fileInputRef.current?.click();
-            }}
-            disabled={attachments.length >= 10}
-            title="Lampirkan gambar atau berkas (Maks 10 berkas)"
-            aria-label="Lampirkan berkas atau gambar"
-          >
-            {isProcessingFiles ? (
-              <Loader2 size={17} className="animate-spin" />
-            ) : (
-              <Paperclip size={17} />
-            )}
-          </button>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            onChange={handleFileInputChange}
-            style={{ display: 'none' }}
-            accept="image/*,.pdf,.txt,.md,.csv,.json,.js,.jsx,.ts,.tsx,.py,.html,.css,.sql,.doc,.docx"
+        {/* Unified Card Header (Image 1 style: Select Project + Code / Work) */}
+        <div className={`idle-composer-header ${showSlashMenu ? 'is-dimmed' : ''}`} onClick={(e) => e.stopPropagation()}>
+          <ProjectSelector
+            projectPath={projectPath}
+            projectName={projectName}
+            onOpenModal={onOpenProjectModal}
+            onClearProject={onClearProject}
+            disabled={isGenerating}
           />
+          {typeof setIsAgentMode === 'function' && (
+            <div className="idle-mode-tabs" role="tablist" aria-label="Mode kerja">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isAgentMode}
+                className={`idle-mode-tab ${isAgentMode ? 'is-active' : ''}`}
+                onClick={() => setIsAgentMode(true)}
+                disabled={isGenerating}
+                title="Mode Agent (Coding, alat, dan eksekusi otonom)"
+              >
+                <Code2 size={13} />
+                <span>Code</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isAgentMode}
+                className={`idle-mode-tab ${!isAgentMode ? 'is-active' : ''}`}
+                onClick={() => setIsAgentMode(false)}
+                disabled={isGenerating}
+                title="Mode Obrolan & Kerja Umum"
+              >
+                <Briefcase size={13} />
+                <span>Work</span>
+              </button>
+            </div>
+          )}
+        </div>
 
-          {/* Chat Input Text Container (holds activeSkill pill + textarea) */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          onChange={handleFileInputChange}
+          style={{ display: 'none' }}
+          accept="image/*,.pdf,.txt,.md,.csv,.json,.js,.jsx,.ts,.tsx,.py,.html,.css,.sql,.doc,.docx"
+        />
+
+        {/* Card Body: Spacious Textarea */}
+        <div className="idle-composer-body">
           <div className="chat-input-text-container">
             {activeSkill && (
               <div className="active-command-pill">
@@ -871,7 +869,7 @@ export default function ChatInput({
 
             <textarea
               ref={textareaRef}
-              className="chat-textarea"
+              className="chat-textarea idle-composer-textarea"
               placeholder={
                 isGenerating
                   ? 'Arahkan agen (Enter) atau antrekan pesan (Shift+Alt+Enter)...'
@@ -879,7 +877,7 @@ export default function ChatInput({
                   ? `Ketik instruksi untuk keahlian ${activeSkill.name || activeSkill.label}...`
                   : attachments.length > 0
                   ? 'Tambahkan instruksi untuk lampiran ini...'
-                  : 'Tanyakan sesuatu atau ketik / untuk perintah...'
+                  : 'Tanyakan apa saja ke Orion, ketik / untuk perintah atau kemampuan...'
               }
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -890,92 +888,63 @@ export default function ChatInput({
               }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
-              rows={1}
+              rows={isCentered ? 2 : 1}
             />
           </div>
+        </div>
 
-
-          {/* Model Selector Pill (Right, before Send Button) */}
-          {setSelectedModel && (
-            <ModelSelector
-              selectedModel={selectedModel}
-              reasoningTier={reasoningTier}
-              customProviders={customProviders}
-              combos={combos}
-              onSelectModel={setSelectedModel}
-              onSelectReasoningTier={setReasoningTier}
-              onOpenManageProviders={onOpenManageProviders}
-              disabled={isGenerating}
-            />
-          )}
-
-          {/* Send, Steer/Queue, or Stop Button */}
-          {isGenerating ? (
-            <div className="chat-action-btn-group">
-              {canQueue && input.trim().length > 0 && typeof onSteer === 'function' && (
-                <button
-                  type="button"
-                  className="btn-inline-steer"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSteer();
-                  }}
-                  title="Arahkan agen sekarang (Enter)"
-                  aria-label="Steer agen"
-                >
-                  Steer
-                </button>
-              )}
-              {canQueue && (
-                <button
-                  type="button"
-                  className="btn-inline-queue"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (typeof onQueueMessage === 'function') {
-                      onQueueMessage();
-                    } else {
-                      onSend();
-                    }
-                  }}
-                  title="Masukkan ke antrean (Shift+Alt+Enter)"
-                  aria-label="Antrekan pesan"
-                >
-                  Antrekan
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn-send-message btn-stop-active active"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (typeof onStop === 'function') onStop();
-                }}
-                title="Hentikan respon (Esc)"
-                aria-label="Hentikan respon AI"
-              >
-                <Square size={12} fill="currentColor" stroke="none" />
-              </button>
-            </div>
-          ) : canSend ? (
+        {/* Card Footer Toolbar (Image 1 style: + & Mode on left, Model + Mic + Send/Stop on right) */}
+        <div className="idle-composer-footer" onClick={(e) => e.stopPropagation()}>
+          <div className="idle-composer-footer-left">
             <button
               type="button"
-              className="btn-send-message active"
-              onClick={(e) => {
-                e.stopPropagation();
-                onSend();
-              }}
-              title="Kirim (Enter)"
-              aria-label="Kirim pesan"
+              className="idle-icon-btn"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={attachments.length >= 10}
+              title="Lampirkan gambar atau berkas (Maks 10 berkas)"
+              aria-label="Lampirkan berkas atau gambar"
             >
-              <ArrowUp size={16} />
+              {isProcessingFiles ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : (
+                <Plus size={16} />
+              )}
             </button>
-          ) : (
+
             <button
               type="button"
-              className="btn-send-message is-ai-calling active"
-              onClick={(e) => {
-                e.stopPropagation();
+              className="idle-permission-pill"
+              onClick={() => {
+                if (typeof setIsAgentMode === 'function') {
+                  setIsAgentMode(!isAgentMode);
+                }
+              }}
+              title="Klik untuk beralih antara mode Agent dan Obrolan"
+            >
+              <ShieldCheck size={14} />
+              <span>{isAgentMode ? 'Agent before changes' : 'Chat mode'}</span>
+              <ChevronDown size={12} />
+            </button>
+          </div>
+
+          <div className="idle-composer-footer-right">
+            {setSelectedModel && (
+              <ModelSelector
+                selectedModel={selectedModel}
+                reasoningTier={reasoningTier}
+                customProviders={customProviders}
+                combos={combos}
+                onSelectModel={setSelectedModel}
+                onSelectReasoningTier={setReasoningTier}
+                onOpenManageProviders={onOpenManageProviders}
+                disabled={isGenerating}
+              />
+            )}
+
+            <button
+              type="button"
+              className="idle-icon-btn"
+              onClick={() => {
                 if (typeof onStartVoiceCall === 'function') {
                   onStartVoiceCall();
                 }
@@ -983,9 +952,66 @@ export default function ChatInput({
               title="Mulai AI Calling (Panggilan Suara)"
               aria-label="Mulai AI Calling"
             >
-              <AudioWaveform size={17} className="ai-calling-waveform-icon" />
+              <Mic size={15} />
             </button>
-          )}
+
+            {isGenerating ? (
+              <div className="chat-action-btn-group">
+                {canQueue && input.trim().length > 0 && typeof onSteer === 'function' && (
+                  <button
+                    type="button"
+                    className="btn-inline-steer"
+                    onClick={() => onSteer()}
+                    title="Arahkan agen sekarang (Enter)"
+                    aria-label="Steer agen"
+                  >
+                    Steer
+                  </button>
+                )}
+                {canQueue && (
+                  <button
+                    type="button"
+                    className="btn-inline-queue"
+                    onClick={() => {
+                      if (typeof onQueueMessage === 'function') {
+                        onQueueMessage();
+                      } else {
+                        onSend();
+                      }
+                    }}
+                    title="Masukkan ke antrean (Shift+Alt+Enter)"
+                    aria-label="Antrekan pesan"
+                  >
+                    Antrekan
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="idle-send-btn is-stop"
+                  onClick={() => {
+                    if (typeof onStop === 'function') onStop();
+                  }}
+                  title="Hentikan respon (Esc)"
+                  aria-label="Hentikan respon AI"
+                >
+                  <Square size={11} fill="currentColor" stroke="none" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className={`idle-send-btn ${canSend ? 'is-ready' : ''}`}
+                onClick={() => {
+                  if (canSend) onSend();
+                }}
+                disabled={!canSend}
+                title="Kirim (Enter)"
+                aria-label="Kirim pesan"
+              >
+                <ArrowUp size={15} />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Drag and Drop Active Overlay Banner */}
