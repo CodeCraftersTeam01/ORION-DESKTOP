@@ -18686,6 +18686,255 @@ svg[aria-roledescription="error"] {
 .ag-ws-rf-badge.is-u { color: #4ade80; }
 .ag-ws-rf-badge.is-d { color: #f87171; }
 
+/* --- Split Files Explorer Tab (Open File + Workspace Tree) --- */
+.ag-ws-files-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.ag-ws-split-viewer {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-primary, #09090b);
+  border-right: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+[data-theme='dark'] .ag-ws-split-viewer {
+  background: #070709;
+  border-right-color: rgba(255, 255, 255, 0.06);
+}
+
+.ag-ws-empty-canvas {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+}
+
+.ag-ws-empty-open-btn {
+  padding: 0.48rem 1.05rem;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: rgba(15, 23, 42, 0.04);
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ag-ws-empty-open-btn:hover {
+  background: rgba(15, 23, 42, 0.08);
+  border-color: rgba(15, 23, 42, 0.24);
+}
+
+[data-theme='dark'] .ag-ws-empty-open-btn {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.03);
+  color: #e4e4e7;
+}
+
+[data-theme='dark'] .ag-ws-empty-open-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
+
+.ag-ws-split-tree {
+  width: 245px;
+  min-width: 195px;
+  max-width: 48%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-secondary, #0c0c0f);
+  flex-shrink: 0;
+}
+
+[data-theme='dark'] .ag-ws-split-tree {
+  background: #0a0a0d;
+}
+
+.ag-ws-tree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.52rem 0.72rem 0.35rem;
+  flex-shrink: 0;
+}
+
+.ag-ws-tree-head-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 0.12rem 0.2rem;
+  border-radius: 5px;
+  transition: color 0.14s ease;
+}
+
+.ag-ws-tree-head-btn:hover {
+  color: var(--text-primary);
+}
+
+.ag-ws-tree-refresh-btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.ag-ws-tree-refresh-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-primary);
+}
+
+[data-theme='dark'] .ag-ws-tree-refresh-btn:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #f4f4f5;
+}
+
+.ag-ws-tree-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.15rem 0.5rem 0.8rem;
+}
+
+.ag-ws-tree-root-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.32rem 0.42rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+[data-theme='dark'] .ag-ws-tree-root-row {
+  color: #a1a1aa;
+}
+
+.ag-ws-tree-root-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-ws-tree-children {
+  margin-left: 0.65rem;
+  padding-left: 0.45rem;
+  border-left: 1px solid rgba(15, 23, 42, 0.09);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+[data-theme='dark'] .ag-ws-tree-children {
+  border-left-color: rgba(255, 255, 255, 0.07);
+}
+
+.ag-ws-tree-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.48rem;
+  padding: 0.3rem 0.48rem;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.ag-ws-tree-row:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-primary);
+}
+
+[data-theme='dark'] .ag-ws-tree-row {
+  color: #a1a1aa;
+}
+
+[data-theme='dark'] .ag-ws-tree-row:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #f4f4f5;
+}
+
+.ag-ws-tree-row.is-selected {
+  background: rgba(15, 23, 42, 0.09);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+[data-theme='dark'] .ag-ws-tree-row.is-selected {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.ag-ws-tree-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-ws-tree-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #71717a;
+}
+
+.ag-ws-tree-icon-wrap.is-git { color: #ef4444; }
+.ag-ws-tree-icon-wrap.is-json { color: #2dd4bf; }
+.ag-ws-tree-icon-wrap.is-env { color: #94a3b8; }
+.ag-ws-tree-icon-wrap.is-code { color: #60a5fa; }
+.ag-ws-tree-icon-wrap.is-doc { color: #71717a; }
+
+.ag-ws-tree-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid #0a0a0d;
+}
+
+.ag-ws-tree-dot.is-red { background: #ef4444; }
+.ag-ws-tree-dot.is-green { background: #22c55e; }
+.ag-ws-tree-dot.is-amber { background: #f97316; }
+
+.ag-ws-tree-note {
+  padding: 0.32rem 0.5rem;
+  font-size: 0.74rem;
+  color: var(--text-muted, #71717a);
+}
+
 /* --- File Viewer Tab --- */
 .ag-ws-file-viewer {
   flex: 1;
@@ -20377,10 +20626,11 @@ svg[aria-roledescription="error"] {
    ANTIGRAVITY-STYLE LIVE ACTIVITY FOOTER (Thinking... / Working...)
    ========================================================================== */
 .ag-live-activity-footer {
-  display: inline-flex;
+  display: flex;
+  width: fit-content;
   align-items: center;
   gap: 0.55rem;
-  margin-top: 0.65rem;
+  margin-top: 0.75rem;
   padding: 0.2rem 0;
   color: var(--text-secondary);
   font-size: 0.82rem;
@@ -20611,6 +20861,20 @@ svg[aria-roledescription="error"] {
 [data-theme='dark'] .idle-mode-tab.is-active {
   color: #f4f4f5;
   background: rgba(255, 255, 255, 0.1);
+}
+
+.idle-work-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.22rem 0.25rem;
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .idle-composer-body {

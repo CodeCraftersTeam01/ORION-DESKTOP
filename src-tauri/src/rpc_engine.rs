@@ -3049,11 +3049,30 @@ impl RpcEngineManager {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            let mode = body
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("code")
+                .to_lowercase();
             let raw_message = body
                 .get("message")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let (message, images) = prepare_prompt_payload(raw_message, body.get("attachments"), &workspace_root);
+            let (base_message, images) = prepare_prompt_payload(raw_message, body.get("attachments"), &workspace_root);
+            let message = if mode == "work" {
+                format!(
+                    "[ORION MODE: WORK — KNOWLEDGE & PRODUCTIVITY ASSISTANT]\n\
+You are operating in WORK MODE (non-coding productivity: writing, research, analysis, planning, communication, SOPs, and general office/business tasks).\n\
+Follow these rules strictly for this turn:\n\
+1. Deliver clear, well-structured, executive-ready answers (headings, bullet points, tables, action items, or ready-to-use drafts).\n\
+2. Do NOT run terminal/shell commands, do NOT scan or edit source code repositories, and do NOT treat this as a programming task unless the user explicitly asks to inspect or save a specific document file.\n\
+3. Keep the tone practical, concise, and tailored to everyday knowledge work.\n\n\
+User request:\n{}",
+                    base_message
+                )
+            } else {
+                base_message
+            };
             let model = body
                 .get("model")
                 .and_then(|v| v.as_str())

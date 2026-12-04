@@ -23,6 +23,7 @@ export default function UpdateCheckView({
   updateInfo,
   isChecking,
   isUpdating,
+  updateProgress,
   updateResult,
   updateError,
   onCheckUpdates,
@@ -32,8 +33,27 @@ export default function UpdateCheckView({
   const currentVersion = updateResult?.currentVersion || updateInfo?.currentVersion || '1.0.0';
   const latestVersion = updateInfo?.latestVersion || `v${currentVersion}`;
   const currentCommit = updateResult?.currentCommit || updateInfo?.currentCommit;
-  const activeBranch = updateInfo?.activeBranch || 'feat/cli-package';
+  const activeBranch = updateInfo?.activeBranch || 'GitHub Releases';
+  const releaseUrl = updateInfo?.releaseUrl || 'https://github.com/CodeCraftersTeam01/ORION-DESKTOP/releases';
+  const downloadUrl = updateInfo?.downloadUrl || releaseUrl;
   const changelog = updateInfo?.changelog || [];
+
+  const getProgressLabel = () => {
+    const stage = updateProgress?.stage;
+    const pct = typeof updateProgress?.percent === 'number' ? updateProgress.percent : 0;
+    if (stage === 'downloading') {
+      return pct > 0
+        ? `Mengunduh paket rilis ${latestVersion} dari GitHub (${pct}%)...`
+        : `Mengunduh paket rilis ${latestVersion} dari GitHub...`;
+    }
+    if (stage === 'installing') {
+      return `Memverifikasi tanda tangan & memasang ${latestVersion}...`;
+    }
+    if (stage === 'restarting') {
+      return 'Pembaruan terpasang. Memulai ulang Orion Desktop...';
+    }
+    return 'Mengunduh dan memasang paket rilis terbaru dari GitHub Releases...';
+  };
 
   const getTagBadge = (type) => {
     const labelMap = {
@@ -81,7 +101,7 @@ export default function UpdateCheckView({
               </span>
             </div>
             <p className="update-brand-tagline">
-              Cabang kerja aktif dan sinkronisasi repositori lokal.
+              Sinkronisasi otomatis dengan rilis resmi di GitHub Releases.
             </p>
           </div>
 
@@ -135,9 +155,7 @@ export default function UpdateCheckView({
                 <RefreshCw size={16} className="animate-spin update-icon-spin" style={{ animation: 'orionSpin 1s linear infinite' }} />
                 <div className="update-status-text-wrap">
                   <span className="update-status-title">Sedang Memasang Pembaruan</span>
-                  <p className="update-status-desc">
-                    Menarik kode terbaru dari branch {activeBranch} dan mengompilasi bundel aplikasi...
-                  </p>
+                  <p className="update-status-desc">{getProgressLabel()}</p>
                 </div>
               </div>
             </div>
@@ -151,14 +169,25 @@ export default function UpdateCheckView({
                   <p className="update-status-desc">{updateError}</p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={onPerformUpdate}
-                className="btn-update-primary"
-              >
-                <RefreshCw size={13} />
-                Coba Lagi
-              </button>
+              <div className="update-action-group">
+                <button
+                  type="button"
+                  onClick={onPerformUpdate}
+                  className="btn-update-primary"
+                >
+                  <RefreshCw size={13} />
+                  Coba Lagi
+                </button>
+                <a
+                  href={downloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-update-secondary"
+                >
+                  Unduh Manual
+                  <ExternalLink size={11} />
+                </a>
+              </div>
             </div>
           ) : hasUpdate ? (
             /* CASE D: Update Available */
@@ -188,7 +217,7 @@ export default function UpdateCheckView({
                   Perbarui Sekarang
                 </button>
                 <a
-                  href="https://github.com/CodeCraftersTeam01/ORIONAI"
+                  href={releaseUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn-update-secondary"
@@ -225,7 +254,7 @@ export default function UpdateCheckView({
               Catatan Perubahan
             </h2>
             <p className="update-changelog-section-desc">
-              Riwayat komit dari branch <code>{activeBranch}</code>
+              Riwayat rilis dari GitHub Releases (<code>CodeCraftersTeam01/ORION-DESKTOP</code>)
             </p>
           </div>
           <div className="update-changelog-header-actions">
@@ -234,7 +263,7 @@ export default function UpdateCheckView({
               onClick={() => onCheckUpdates && onCheckUpdates(true)}
               disabled={isChecking}
               className="changelog-refresh-btn"
-              title="Segarkan riwayat commit"
+              title="Segarkan daftar rilis"
             >
               <RefreshCw
                 size={12}
@@ -244,7 +273,7 @@ export default function UpdateCheckView({
               <span>Segarkan</span>
             </button>
             <a
-              href={`https://github.com/CodeCraftersTeam01/ORIONAI/commits/${activeBranch}`}
+              href="https://github.com/CodeCraftersTeam01/ORION-DESKTOP/releases"
               target="_blank"
               rel="noopener noreferrer"
               className="update-changelog-repo-link"
@@ -277,7 +306,7 @@ export default function UpdateCheckView({
                       {getTagBadge(item.type)}
                       {item.hash && (
                         <a
-                          href={item.url || `https://github.com/CodeCraftersTeam01/ORIONAI/commit/${item.hash}`}
+                          href={item.url || `https://github.com/CodeCraftersTeam01/ORION-DESKTOP/commit/${item.hash}`}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="changelog-hash-link"

@@ -15,7 +15,12 @@ import {
   Minimize2,
   ChevronDown,
   ChevronRight,
+  Folder,
   FolderOpen,
+  FileCode2,
+  FileJson,
+  GitBranch,
+  Settings,
   Network,
   Loader2,
   Send,
@@ -176,8 +181,14 @@ function WorkspaceSidePane({
   const [launcherQuery, setLauncherQuery] = useState('');
   const [launcherFiles, setLauncherFiles] = useState([]);
 
-  // Open File modal
+  // Open File modal & Split Workspace Explorer state
   const [isFileModalOpen, setIsFileModalOpen] = useState(false);
+  const [treeByDir, setTreeByDir] = useState({});
+  const [treeLoadingDirs, setTreeLoadingDirs] = useState({});
+  const [expandedDirs, setExpandedDirs] = useState({});
+  const [workspaceRootName, setWorkspaceRootName] = useState('');
+  const [isWorkspaceTreeOpen, setIsWorkspaceTreeOpen] = useState(true);
+  const [explorerFilePath, setExplorerFilePath] = useState(null);
   const [fileQuery, setFileQuery] = useState('');
   const [fileList, setFileList] = useState([]);
   const [fileListTotal, setFileListTotal] = useState(0);
@@ -375,6 +386,92 @@ function WorkspaceSidePane({
     [activeTabId, workspaceRoot, stopRunningTerminal]
   );
 
+  const fetchTreeDir = useCallback(
+    async (dir = '') => {
+      setTreeLoadingDirs((prev) => ({ ...prev, [dir]: true }));
+      try {
+        const params = new URLSearchParams();
+        if (workspaceRoot) params.set('root', workspaceRoot);
+        if (dir) params.set('dir', dir);
+        const res = await fetch(`/api/workspace/tree?${params.toString()}`);
+        const data = await res.json();
+        if (res.ok && data.success) {
+          if (data.rootName) setWorkspaceRootName(data.rootName);
+          setTreeByDir((prev) => ({ ...prev, [dir]: data.entries || [] }));
+        }
+      } catch {
+        // keep previous state on transient failure
+      } finally {
+        setTreeLoadingDirs((prev) => ({ ...prev, [dir]: false }));
+      }
+    },
+    [workspaceRoot]
+  );
+
+  // Reset cached directory tree when switching workspace
+  useEffect(() => {
+    setTreeByDir({});
+    setExpandedDirs({});
+    setExplorerFilePath(null);
+    setWorkspaceRootName(workspaceRoot ? getBasename(workspaceRoot) : '');
+  }, [workspaceRoot]);
+
+  const openFilesSplitTab = useCallback(() => {
+    openOrFocusTab({ id: 'files', type: 'files', title: 'Files' });
+    if (typeof onResizeWidth === 'function' && width < 580) {
+      onResizeWidth(640);
+    }
+    fetchTreeDir('');
+  }, [openOrFocusTab, onResizeWidth, width, fetchTreeDir]);
+
+  const toggleTreeFolder = useCallback(
+    (dirPath) => {
+      setExpandedDirs((prev) => {
+        const nextOpen = !prev[dirPath];
+        if (nextOpen && !treeByDir[dirPath]) {
+          fetchTreeDir(dirPath);
+        }
+        return { ...prev, [dirPath]: nextOpen };
+      });
+    },
+    [treeByDir, fetchTreeDir]
+  );
+
+  const loadFileIntoCache = useCallback(
+    async (relPath) => {
+      setFileContents((prev) => ({
+        ...prev,
+        [relPath]: { ...(prev[relPath] || {}), loading: true, error: '' },
+      }));
+      try {
+        const params = new URLSearchParams({ file: relPath });
+        if (workspaceRoot) params.set('root', workspaceRoot);
+        const res = await fetch(`/api/workspace/file?${params.toString()}`);
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.message || 'Gagal membaca file.');
+        setFileContents((prev) => ({
+          ...prev,
+          [relPath]: { ...data, loading: false, error: '' },
+        }));
+      } catch (err) {
+        setFileContents((prev) => ({
+          ...prev,
+          [relPath]: { loading: false, error: err.message || 'Gagal membaca file.' },
+        }));
+      }
+    },
+    [workspaceRoot]
+  );
+
+  const openFileInExplorer = useCallback(
+    (relPath) => {
+      setExplorerFilePath(relPath);
+      setIsFileModalOpen(false);
+      loadFileIntoCache(relPath);
+    },
+    [loadFileIntoCache]
+  );
+
   // Sync external tab requests (e.g. /btw sent from main chat -> open Side Question tab)
   useEffect(() => {
     if (!requestedTabNonce || !requestedTab) return;
@@ -385,14 +482,13 @@ function WorkspaceSidePane({
     } else if (requestedTab === 'review') {
       openOrFocusTab({ id: 'review', type: 'review', title: 'Review' });
     } else if (requestedTab === 'files') {
-      setFileQuery('');
-      setIsFileModalOpen(true);
+      openFilesSplitTab();
     } else if (requestedTab === 'terminal') {
       openOrFocusTab({ id: 'term-1', type: 'terminal', title: 'zsh' });
     } else if (requestedTab === 'launcher') {
       setActiveTabId('launcher');
     }
-  }, [requestedTab, requestedTabNonce, openOrFocusTab]);
+  }, [requestedTab, requestedTabNonce, openOrFocusTab, openFilesSplitTab]);
 
   // Keep default terminal cwd synced when workspaceRoot changes and terminal has no entries yet
   useEffect(() => {
@@ -497,35 +593,113 @@ function WorkspaceSidePane({
     return () => clearTimeout(t);
   }, [isOpen, activeTabId, launcherQuery, fetchFiles]);
 
-  // Open a file in a viewer tab
+  // Open a file in a viewer tab (or inside the active Split Files explorer)
   const openFileTab = useCallback(
     async (relPath, fileName) => {
+      if (activeTabId === 'files') {
+        openFileInExplorer(relPath);
+        return;
+      }
       const tabId = `file:${relPath}`;
       openOrFocusTab({ id: tabId, type: 'file', title: fileName || getBasename(relPath), path: relPath });
       setIsFileModalOpen(false);
-      setFileContents((prev) => ({
-        ...prev,
-        [relPath]: { ...(prev[relPath] || {}), loading: true, error: '' },
-      }));
-      try {
-        const params = new URLSearchParams({ file: relPath });
-        if (workspaceRoot) params.set('root', workspaceRoot);
-        const res = await fetch(`/api/workspace/file?${params.toString()}`);
-        const data = await res.json();
-        if (!res.ok || !data.success) throw new Error(data.message || 'Gagal membaca file.');
-        setFileContents((prev) => ({
-          ...prev,
-          [relPath]: { ...data, loading: false, error: '' },
-        }));
-      } catch (err) {
-        setFileContents((prev) => ({
-          ...prev,
-          [relPath]: { loading: false, error: err.message || 'Gagal membaca file.' },
-        }));
-      }
+      loadFileIntoCache(relPath);
     },
-    [workspaceRoot, openOrFocusTab]
+    [activeTabId, openFileInExplorer, openOrFocusTab, loadFileIntoCache]
   );
+
+  const renderTreeEntryIcon = (entry) => {
+    if (entry.isDir) {
+      const lower = entry.name.toLowerCase();
+      const dotClass =
+        lower === '.git'
+          ? 'is-red'
+          : lower === 'node_modules'
+          ? 'is-green'
+          : lower === 'server' || lower === 'src' || lower === 'src-tauri'
+          ? 'is-amber'
+          : '';
+      return (
+        <span className="ag-ws-tree-icon-wrap">
+          {expandedDirs[entry.path] ? <FolderOpen size={15} /> : <Folder size={15} />}
+          {dotClass && <span className={`ag-ws-tree-dot ${dotClass}`} />}
+        </span>
+      );
+    }
+    const lower = entry.name.toLowerCase();
+    if (lower === '.gitignore' || lower === '.gitattributes') {
+      return (
+        <span className="ag-ws-tree-icon-wrap is-git">
+          <GitBranch size={14} />
+        </span>
+      );
+    }
+    if (lower === '.env' || lower.startsWith('.env.') && lower !== '.env.example') {
+      return (
+        <span className="ag-ws-tree-icon-wrap is-env">
+          <Settings size={14} />
+        </span>
+      );
+    }
+    if (lower === 'package.json' || lower === 'package-lock.json' || entry.ext === 'json') {
+      return (
+        <span className="ag-ws-tree-icon-wrap is-json">
+          <FileJson size={14} />
+        </span>
+      );
+    }
+    if (['js', 'jsx', 'ts', 'tsx', 'rs', 'py', 'css', 'html', 'sh', 'toml'].includes(entry.ext)) {
+      return (
+        <span className="ag-ws-tree-icon-wrap is-code">
+          <FileCode2 size={14} />
+        </span>
+      );
+    }
+    return (
+      <span className="ag-ws-tree-icon-wrap is-doc">
+        <FileText size={14} />
+      </span>
+    );
+  };
+
+  const renderTreeNodes = (dirPath = '', depth = 0) => {
+    const entries = treeByDir[dirPath] || [];
+    const isLoading = Boolean(treeLoadingDirs[dirPath]);
+    if (isLoading && entries.length === 0) {
+      return <div className="ag-ws-tree-note">Memuat...</div>;
+    }
+    if (!isLoading && entries.length === 0) {
+      return <div className="ag-ws-tree-note">Folder kosong</div>;
+    }
+    return entries.map((entry) => {
+      const isExpanded = Boolean(expandedDirs[entry.path]);
+      const isSelected = !entry.isDir && explorerFilePath === entry.path;
+      return (
+        <div key={entry.path} className="ag-ws-tree-node">
+          <button
+            type="button"
+            className={`ag-ws-tree-row ${isSelected ? 'is-selected' : ''}`}
+            onClick={() => {
+              if (entry.isDir) {
+                toggleTreeFolder(entry.path);
+              } else {
+                openFileInExplorer(entry.path);
+              }
+            }}
+            title={entry.path}
+          >
+            {renderTreeEntryIcon(entry)}
+            <span className="ag-ws-tree-label">{entry.name}</span>
+          </button>
+          {entry.isDir && isExpanded && (
+            <div className="ag-ws-tree-children">
+              {renderTreeNodes(entry.path, depth + 1)}
+            </div>
+          )}
+        </div>
+      );
+    });
+  };
 
   // Sync external file open requests (e.g. clicking a filename in ToolCallBlock)
   useEffect(() => {
@@ -841,10 +1015,7 @@ function WorkspaceSidePane({
         label: 'Open File',
         icon: FileText,
         keywords: 'file code read project',
-        onClick: () => {
-          setFileQuery('');
-          setIsFileModalOpen(true);
-        },
+        onClick: () => openFilesSplitTab(),
       },
       {
         id: 'terminal',
@@ -1266,6 +1437,122 @@ function WorkspaceSidePane({
                 )}
               </div>
             )}
+
+            {/* 2B. SPLIT FILES EXPLORER TAB (Open File + Workspace Tree) */}
+            {activeTab?.type === 'files' && (() => {
+              const expEntry = explorerFilePath ? fileContents[explorerFilePath] : null;
+              const expLines = expEntry?.content ? String(expEntry.content).split('\n') : [];
+              return (
+                <div className="ag-ws-files-split">
+                  {/* Left: File Viewer or Centered "Open File" Empty Canvas */}
+                  <div className="ag-ws-split-viewer">
+                    {!explorerFilePath ? (
+                      <div className="ag-ws-empty-canvas">
+                        <button
+                          type="button"
+                          className="ag-ws-empty-open-btn"
+                          onClick={() => {
+                            setFileQuery('');
+                            setIsFileModalOpen(true);
+                          }}
+                        >
+                          Open File
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="ag-ws-file-viewer">
+                        <div className="ag-ws-file-bar">
+                          <span className="ag-ws-file-bar-path" title={explorerFilePath}>
+                            {explorerFilePath}
+                          </span>
+                          <div className="ag-ws-file-bar-actions">
+                            {expEntry?.content && (
+                              <button
+                                type="button"
+                                className="ag-btw-icon-btn"
+                                onClick={() => {
+                                  onCopyText?.(expEntry.content);
+                                  setCopiedFileKey(explorerFilePath);
+                                  setTimeout(() => setCopiedFileKey(''), 1600);
+                                }}
+                                title="Salin isi file"
+                                aria-label="Salin isi file"
+                              >
+                                {copiedFileKey === explorerFilePath ? <Check size={13} /> : <Copy size={13} />}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="ag-btw-icon-btn"
+                              onClick={() => setExplorerFilePath(null)}
+                              title="Tutup file"
+                              aria-label="Tutup file"
+                            >
+                              <X size={13} />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="ag-ws-file-body">
+                          {expEntry?.loading ? (
+                            <div className="ag-ws-center-note">Membaca file...</div>
+                          ) : expEntry?.error ? (
+                            <div className="ag-ws-center-note is-err">{expEntry.error}</div>
+                          ) : expEntry?.isBinary ? (
+                            <div className="ag-ws-center-note">File biner tidak dapat ditampilkan sebagai teks.</div>
+                          ) : (
+                            <div className="ag-ws-code-lines">
+                              {expLines.map((line, i) => (
+                                <div key={i} className="ag-ws-code-row">
+                                  <span className="ag-ws-ln">{i + 1}</span>
+                                  <span className="ag-ws-code-text">{line || ' '}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right: Workspace File Tree */}
+                  <div className="ag-ws-split-tree">
+                    <div className="ag-ws-tree-head">
+                      <button
+                        type="button"
+                        className="ag-ws-tree-head-btn"
+                        onClick={() => setIsWorkspaceTreeOpen((prev) => !prev)}
+                      >
+                        <span>Workspace</span>
+                        {isWorkspaceTreeOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      </button>
+                      <button
+                        type="button"
+                        className="ag-ws-tree-refresh-btn"
+                        onClick={() => fetchTreeDir('')}
+                        title="Segarkan daftar file workspace"
+                        aria-label="Segarkan workspace"
+                      >
+                        <RefreshCw size={13} className={treeLoadingDirs[''] ? 'spin-icon' : ''} />
+                      </button>
+                    </div>
+
+                    {isWorkspaceTreeOpen && (
+                      <div className="ag-ws-tree-scroll">
+                        <div className="ag-ws-tree-root-row" title={workspaceRoot || workspaceRootName}>
+                          <Folder size={15} />
+                          <span className="ag-ws-tree-root-label">
+                            {workspaceRootName || (workspaceRoot ? getBasename(workspaceRoot) : 'Workspace')}
+                          </span>
+                        </div>
+                        <div className="ag-ws-tree-children is-root">
+                          {renderTreeNodes('', 0)}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* 3. FILE VIEWER TAB */}
             {activeTab?.type === 'file' && (

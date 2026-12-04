@@ -667,9 +667,19 @@ export default function App() {
     return saved !== null ? saved === 'true' : true;
   });
 
+  const rightPaneBeforeWorkRef = useRef(false);
+
   const handleToggleAgentMode = (newVal) => {
     setIsAgentMode(newVal);
     localStorage.setItem('orion_agent_mode', String(newVal));
+    if (!newVal) {
+      // Entering Work mode: collapse developer side pane so workspace stays focused on docs/research
+      rightPaneBeforeWorkRef.current = isSideQuestionOpen;
+      if (isSideQuestionOpen) setIsSideQuestionOpen(false);
+    } else if (rightPaneBeforeWorkRef.current) {
+      setIsSideQuestionOpen(true);
+      rightPaneBeforeWorkRef.current = false;
+    }
   };
 
   // Session-level set of approved command binaries/tasks so subsequent related commands are auto-approved
@@ -909,10 +919,33 @@ export default function App() {
     return 'chat';
   });
 
+  const sidebarBeforeSettingsRef = useRef(null);
+  const wasInSettingsRef = useRef(false);
+
+  // Auto-minimize left sidebar when entering Settings; restore previous state when returning to Chat
+  useEffect(() => {
+    const inSettings = currentView !== 'chat';
+    if (inSettings && !wasInSettingsRef.current) {
+      wasInSettingsRef.current = true;
+      sidebarBeforeSettingsRef.current = isSidebarCollapsed;
+      if (!isSidebarCollapsed) {
+        setIsSidebarCollapsed(true);
+      }
+    } else if (!inSettings && wasInSettingsRef.current) {
+      wasInSettingsRef.current = false;
+      const prevCollapsed = sidebarBeforeSettingsRef.current;
+      sidebarBeforeSettingsRef.current = null;
+      if (prevCollapsed === false) {
+        setIsSidebarCollapsed(false);
+      }
+    }
+  }, [currentView, isSidebarCollapsed]);
+
   // System Update Checker State
   const [updateInfo, setUpdateInfo] = useState(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState(null);
   const [updateResult, setUpdateResult] = useState(null);
   const [updateError, setUpdateError] = useState(null);
   const [isUpdateToastDismissed, setIsUpdateToastDismissed] = useState(false);
@@ -921,6 +954,7 @@ export default function App() {
     setIsUpdating(true);
     setUpdateError(null);
     setUpdateResult(null);
+    setUpdateProgress({ stage: 'checking', percent: 0 });
     try {
       const res = await fetch('/api/system/perform-update', {
         method: 'POST',
@@ -931,29 +965,7 @@ export default function App() {
         throw new Error(data.error || 'Gagal memperbarui aplikasi.');
       }
       setUpdateResult(data);
-
-      if (data.restarting) {
-        // Service is restarting in background; poll for reboot and automatically refresh
-        let attempts = 0;
-        const rebootPoll = setInterval(async () => {
-          attempts++;
-          try {
-            const probe = await fetch('/api/system/update-check?force=true', {
-              signal: AbortSignal.timeout(1200),
-            });
-            if (probe.ok) {
-              clearInterval(rebootPoll);
-              setTimeout(() => {
-                window.location.reload();
-              }, 600);
-            }
-          } catch {
-            if (attempts > 25) {
-              clearInterval(rebootPoll);
-            }
-          }
-        }, 1500);
-      } else {
+      if (!data.restarting) {
         await handleCheckUpdates(true);
       }
     } catch (err) {
@@ -981,10 +993,31 @@ export default function App() {
     }
   }, []);
 
-  // Background check once on app mount
+  // Background check on mount + every 30 minutes
   useEffect(() => {
     handleCheckUpdates(false);
+    const interval = setInterval(() => {
+      handleCheckUpdates(true);
+    }, 30 * 60 * 1000);
+    return () => clearInterval(interval);
   }, [handleCheckUpdates]);
+
+  // Listen for native Tauri updater download/install progress events
+  useEffect(() => {
+    const listenFn = window.__TAURI__?.event?.listen;
+    if (typeof listenFn !== 'function') return;
+    let unlisten = null;
+    listenFn('orion-update-progress', (event) => {
+      if (event?.payload) {
+        setUpdateProgress(event.payload);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      if (typeof unlisten === 'function') unlisten();
+    };
+  }, []);
 
   const getTimeGreeting = () => {
     const hour = new Date().getHours();
@@ -3866,13 +3899,14 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
         body: JSON.stringify({
           sessionId: activeSession?.id || undefined,
           message: displayPrompt,
+          mode: isAgentMode ? 'code' : 'work',
           history: activeSession ? activeSession.messages : [],
           attachments: activeAttachments,
           model: effectiveModel || modelToUseForMessage,
           reasoningTier: activeReasoningTier,
           customProvider: activeCustomProvider,
           orionApiKey: userOrionApiKey,
-          workspaceRoot: activeProjectPath || undefined,
+          workspaceRoot: isAgentMode ? (activeProjectPath || undefined) : undefined,
         }),
         signal: controller.signal,
       });
@@ -3965,7 +3999,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
               throw new Error(parsed.error || parsed.message);
             }
 
-            if (isAgentMode) {
+            if (parsed.type) {
               if (parsed.type === 'agent_thought_start') {
                 upsertTimelineThought(parsed.step, (item) => ({
                   ...item,
@@ -4129,11 +4163,9 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                 }
                 break;
               }
-            } else {
-              if (parsed.chunk) {
-                accumulated += parsed.chunk;
-                hasNewChunk = true;
-              }
+            } else if (parsed.chunk) {
+              accumulated += parsed.chunk;
+              hasNewChunk = true;
             }
           } catch (e) {
             if (e.message && !e.message.includes('JSON') && !e.message.includes('Unexpected')) {
@@ -5185,6 +5217,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                     updateInfo={updateInfo}
                     isChecking={isCheckingUpdate}
                     isUpdating={isUpdating}
+                    updateProgress={updateProgress}
                     updateResult={updateResult}
                     updateError={updateError}
                     onCheckUpdates={() => handleCheckUpdates(true)}
@@ -5225,8 +5258,8 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                 )}
               </div>
             )}
-            {/* Floating Overview Card on Wide / Fullscreen View when Chat has messages & Right Pane is Closed */}
-            {currentView === 'chat' && !isTrulyEmptyChat && !isSideQuestionOpen && (
+            {/* Floating Overview Card on Wide / Fullscreen View when Chat has messages & Right Pane is Closed (Code mode only) */}
+            {isAgentMode && currentView === 'chat' && !isTrulyEmptyChat && !isSideQuestionOpen && (
               <aside className="ag-overview-card" aria-label="Workspace Overview">
                 <div className="ag-overview-head">
                   <span>Overview</span>
@@ -5304,11 +5337,14 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                   </div>
 
                   <div className="welcome-titles-wrapper is-desktop-compact">
-                    <div key="chat-titles" className="welcome-text-fader animate-title-fade">
+                    <div key={isAgentMode ? 'code-titles' : 'work-titles'} className="welcome-text-fader animate-title-fade">
                       <h1 className="welcome-headline is-desktop-refined">
-                        {'Hi Arjuna, what’s on your mind?'.split('').map((char, index) => (
+                        {(isAgentMode
+                          ? 'Hi Arjuna, what’s on your mind?'
+                          : 'What are we working on, Arjuna?'
+                        ).split('').map((char, index) => (
                           <span
-                            key={`chat-${char}-${index}`}
+                            key={`chat-${isAgentMode ? 'c' : 'w'}-${char}-${index}`}
                             className="blur-char"
                             style={{ animationDelay: `${0.04 + index * 0.018}s` }}
                           >
@@ -5660,7 +5696,8 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                                       </button>
                                     </div>
                                   )}
-                                  {isActivelyStreamingMsg && (() => {
+                                  {isActivelyStreamingMsg &&
+                                    !(finalAnswerContent === '' && !hasLiveTimelineText && !hasActiveTimelineStep) && (() => {
                                     const hasRunningThought = Array.isArray(msg.timeline)
                                       ? msg.timeline.some((it) => it.kind === 'thought' && it.isStreaming)
                                       : Boolean(msg.isThinking);

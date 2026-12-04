@@ -788,15 +788,21 @@ export default function ChatInput({
           </div>
         )}
 
-        {/* Unified Card Header (Image 1 style: Select Project + Code / Work) */}
+        {/* Unified Card Header (Image 1 style: Select Project / Work Badge + Code / Work) */}
         <div className={`idle-composer-header ${showSlashMenu ? 'is-dimmed' : ''}`} onClick={(e) => e.stopPropagation()}>
-          <ProjectSelector
-            projectPath={projectPath}
-            projectName={projectName}
-            onOpenModal={onOpenProjectModal}
-            onClearProject={onClearProject}
-            disabled={isGenerating}
-          />
+          {isAgentMode ? (
+            <ProjectSelector
+              projectPath={projectPath}
+              projectName={projectName}
+              onOpenModal={onOpenProjectModal}
+              onClearProject={onClearProject}
+              disabled={isGenerating}
+            />
+          ) : (
+            <div className="idle-work-badge" title="Mode Kerja: Fokus pada dokumen, riset, analisis, dan perencanaan tanpa mengubah kode">
+              <span>Dokumen &amp; Riset</span>
+            </div>
+          )}
           {typeof setIsAgentMode === 'function' && (
             <div className="idle-mode-tabs" role="tablist" aria-label="Mode kerja">
               <button
@@ -806,7 +812,7 @@ export default function ChatInput({
                 className={`idle-mode-tab ${isAgentMode ? 'is-active' : ''}`}
                 onClick={() => setIsAgentMode(true)}
                 disabled={isGenerating}
-                title="Mode Agent (Coding, alat, dan eksekusi otonom)"
+                title="Mode Code: Agen coding penuh (edit file, terminal, git, dan repo proyek)"
               >
                 <Code2 size={13} />
                 <span>Code</span>
@@ -815,10 +821,10 @@ export default function ChatInput({
                 type="button"
                 role="tab"
                 aria-selected={!isAgentMode}
-                className={`idle-mode-tab ${!isAgentMode ? 'is-active' : ''}`}
+                className={`idle-mode-tab ${!isAgentMode ? 'is-active is-work-active' : ''}`}
                 onClick={() => setIsAgentMode(false)}
                 disabled={isGenerating}
-                title="Mode Obrolan & Kerja Umum"
+                title="Mode Work: Asisten kerja umum (dokumen, riset, analisis, email, perencanaan — tanpa eksekusi kode)"
               >
                 <Briefcase size={13} />
                 <span>Work</span>
@@ -877,7 +883,9 @@ export default function ChatInput({
                   ? `Ketik instruksi untuk keahlian ${activeSkill.name || activeSkill.label}...`
                   : attachments.length > 0
                   ? 'Tambahkan instruksi untuk lampiran ini...'
-                  : 'Tanyakan apa saja ke Orion, ketik / untuk perintah atau kemampuan...'
+                  : isAgentMode
+                  ? 'Tanyakan kode, debugging, refactor, atau ketik / untuk perintah...'
+                  : 'Tulis dokumen, analisis data, riset, email, atau rencana kerja...'
               }
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -913,16 +921,20 @@ export default function ChatInput({
 
             <button
               type="button"
-              className="idle-permission-pill"
+              className={`idle-permission-pill ${!isAgentMode ? 'is-work-mode' : ''}`}
               onClick={() => {
                 if (typeof setIsAgentMode === 'function') {
                   setIsAgentMode(!isAgentMode);
                 }
               }}
-              title="Klik untuk beralih antara mode Agent dan Obrolan"
+              title={
+                isAgentMode
+                  ? 'Mode Code aktif (izin agen sebelum ubah file). Klik untuk pindah ke Mode Work'
+                  : 'Mode Work aktif (asisten kerja tanpa edit kode/terminal). Klik untuk pindah ke Mode Code'
+              }
             >
-              <ShieldCheck size={14} />
-              <span>{isAgentMode ? 'Agent before changes' : 'Chat mode'}</span>
+              {isAgentMode ? <ShieldCheck size={14} /> : <Briefcase size={14} />}
+              <span>{isAgentMode ? 'Agent before changes' : 'Work assistant'}</span>
               <ChevronDown size={12} />
             </button>
           </div>

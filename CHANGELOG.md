@@ -1,0 +1,18 @@
+# Changelog
+
+## [v1.0.1] - 2026-12-04
+
+### Fitur Baru
+- **GitHub Releases Auto-Updater**: Cek pembaruan otomatis ke repositori `CodeCraftersTeam01/ORION-DESKTOP`, progres unduhan real-time, verifikasi tanda tangan minisign, dan instalasi otomatis + restart aplikasi.
+- **Mode Code vs Work**: Pemisahan nyata antara mode `Code` (agen coding penuh dengan workspace proyek) dan mode `Work` (asisten dokumen, riset, analisis, dan rencana kerja dengan tampilan monokrom bersih tanpa panel developer).
+- **Split File Explorer (Open File + Workspace Tree)**: Tab `Files` di panel kanan kini menampilkan kanvas `Open File` di sisi kiri dan pohon folder/file workspace interaktif di sisi kanan (`/api/workspace/tree`).
+- **Auto-Minimize Sidebar Pengaturan**: Sidebar kiri otomatis mengecil ke rail ikon saat membuka Pengaturan dan kembali ke kondisi semula saat kembali ke Chat.
+
+### Perbaikan
+- **Pemisahan Thinking & Jawaban di Mode Work**: Token reasoning/thinking kini selalu masuk ke blok `ThoughtBlock` terpisah di mode `Work`, serta membersihkan prefix internal pada judul sesi sidebar.
+- **Indikator `Working...` & Tabel Markdown**: Memperbaiki posisi `Working...` agar tidak menumpuk dengan indikator loading awal, serta memperbaiki parser tabel Markdown untuk tabel dengan baris kosong antar-baris atau CRLF.
+
+## [v1.0.0] - 2026-12-04
+
+- Rilis perdana **Orion Desktop** lintas platform (macOS Apple Silicon & Intel, Windows, Linux).
+- Composer terpadu dengan maskot interaktif Orion dan efek Max Cosmic Wave.

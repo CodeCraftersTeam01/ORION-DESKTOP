@@ -1195,6 +1195,12 @@ fn parse_cli_session_file(path: &Path, mtime_ms: i64) -> Option<Value> {
                     _ => {}
                 }
 
+                if role == "user" && text.starts_with("[ORION MODE:") {
+                    if let Some(idx) = text.find("\nUser request:\n") {
+                        text = text[idx + "\nUser request:\n".len()..].to_string();
+                    }
+                }
+
                 if text.trim().is_empty() && thinking.trim().is_empty() && tool_calls.is_empty() {
                     continue;
                 }

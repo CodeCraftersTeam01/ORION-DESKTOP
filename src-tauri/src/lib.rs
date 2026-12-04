@@ -1,6 +1,7 @@
 mod config_store;
 mod rpc_engine;
 mod sessions;
+mod updater;
 mod workspace;
 
 use std::collections::HashMap;
@@ -10,6 +11,7 @@ use tauri::{AppHandle, Manager, RunEvent, State};
 use config_store::ConfigStore;
 use rpc_engine::RpcEngineManager;
 use sessions::SessionStore;
+use updater::UpdateManager;
 use workspace::WorkspaceManager;
 
 pub struct AppState {
@@ -17,6 +19,7 @@ pub struct AppState {
     pub sessions: SessionStore,
     pub workspace: WorkspaceManager,
     pub config: ConfigStore,
+    pub updater: UpdateManager,
 }
 
 impl AppState {
@@ -26,6 +29,7 @@ impl AppState {
             sessions: SessionStore::new(),
             workspace: WorkspaceManager::new(),
             config: ConfigStore::new(),
+            updater: UpdateManager::new(),
         }
     }
 }
@@ -75,6 +79,7 @@ fn usize_from_query_or_body(query: &HashMap<String, String>, body: &Value, keys:
 
 #[tauri::command]
 async fn api_dispatch(
+    app: AppHandle,
     state: State<'_, AppState>,
     method: String,
     path: String,
@@ -244,6 +249,11 @@ async fn api_dispatch(
             let limit = usize_from_query_or_body(&query, &body_val, &["limit"]).unwrap_or(500);
             Ok(state.workspace.list_files(root.as_deref(), q, limit))
         }
+        ("GET", "/api/workspace/tree") => {
+            let root = str_from_query_or_body(&query, &body_val, &["root", "workspaceRoot", "cwd"]);
+            let dir = str_from_query_or_body(&query, &body_val, &["dir", "path"]);
+            Ok(state.workspace.list_tree(root.as_deref(), dir.as_deref()))
+        }
         ("GET", "/api/workspace/file") => {
             let root = str_from_query_or_body(&query, &body_val, &["root", "workspaceRoot", "cwd"]);
             let file = str_from_query_or_body(&query, &body_val, &["file", "path"]).unwrap_or_default();
@@ -293,6 +303,16 @@ async fn api_dispatch(
         ("GET", "/api/cron") | ("GET", "/api/cron/jobs") => Ok(state.config.get_cron_jobs()),
         ("GET", "/api/jobs") => Ok(state.config.get_background_jobs()),
         ("GET", "/api/channels") => Ok(state.config.get_channels()),
+
+        // System Auto-Updater (GitHub Releases)
+        ("GET", "/api/system/update-check") => {
+            let force = query
+                .get("force")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            Ok(state.updater.check_updates(&app, force).await)
+        }
+        ("POST", "/api/system/perform-update") => Ok(state.updater.perform_update(&app).await),
 
         // Dynamic parameter routes
         _ => dispatch_dynamic(&state, &m, trimmed, &body_val).await,
@@ -408,6 +428,8 @@ async fn api_stream_cancel(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(AppState::new())
         .setup(|app| {
             sessions::start_session_watcher(app.handle().clone());

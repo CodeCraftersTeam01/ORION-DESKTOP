@@ -472,6 +472,108 @@ impl WorkspaceManager {
         })
     }
 
+    pub fn list_tree(&self, root: Option<&str>, dir: Option<&str>) -> Value {
+        let Some(root_path) = self.resolve_workspace_root(root) else {
+            return json!({
+                "success": false,
+                "message": "Workspace tidak ditemukan.",
+            });
+        };
+
+        let rel_dir = dir
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches('/')
+            .replace('\\', "/");
+
+        if rel_dir.split('/').any(|part| part == "..") {
+            return json!({
+                "success": false,
+                "message": "Path direktori tidak valid.",
+            });
+        }
+
+        let target_dir = if rel_dir.is_empty() {
+            root_path.clone()
+        } else {
+            root_path.join(&rel_dir)
+        };
+
+        let root_canon = fs::canonicalize(&root_path).unwrap_or_else(|_| root_path.clone());
+        let target_canon = match fs::canonicalize(&target_dir) {
+            Ok(p) if p.starts_with(&root_canon) && p.is_dir() => p,
+            _ => {
+                return json!({
+                    "success": false,
+                    "message": "Direktori tidak ditemukan di dalam workspace.",
+                });
+            }
+        };
+
+        let read_dir = match fs::read_dir(&target_canon) {
+            Ok(rd) => rd,
+            Err(err) => {
+                return json!({
+                    "success": false,
+                    "message": format!("Gagal membaca direktori: {}", err),
+                });
+            }
+        };
+
+        let mut items: Vec<(bool, String, String, String)> = Vec::new();
+        for entry in read_dir.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+            let rel_path = if rel_dir.is_empty() {
+                name.clone()
+            } else {
+                format!("{}/{}", rel_dir, name)
+            };
+            let ext = if is_dir {
+                String::new()
+            } else {
+                Path::new(&name)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase()
+            };
+            items.push((is_dir, name, rel_path, ext));
+        }
+
+        items.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+        });
+
+        let entries: Vec<Value> = items
+            .into_iter()
+            .map(|(is_dir, name, path, ext)| {
+                json!({
+                    "name": name,
+                    "path": path,
+                    "isDir": is_dir,
+                    "ext": ext,
+                })
+            })
+            .collect();
+
+        let root_name = root_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Workspace")
+            .to_string();
+
+        json!({
+            "success": true,
+            "root": root_path.to_string_lossy(),
+            "rootName": root_name,
+            "dir": rel_dir,
+            "entries": entries,
+        })
+    }
+
     pub fn read_file(&self, root: Option<&str>, file: &str) -> Value {
         let rel = file.trim();
         if rel.is_empty() {

@@ -343,9 +343,11 @@ export function cleanIndonesianFormatting(text) {
 function repairGluedMarkdownTables(text) {
   if (!text || typeof text !== 'string') return text;
 
+  // Normalize CRLF -> LF first so regex line anchors match reliably
+  let result = text.replace(/\r\n?/g, '\n');
+
   // 0a. Collapse blank lines between consecutive pipe-delimited markdown table lines
   // (e.g. "| Col1 | Col2 |\n\n| --- | ---: |\n\n| Val1 | Val2 |")
-  let result = text;
   let prevCollapsed = '';
   while (prevCollapsed !== result) {
     prevCollapsed = result;
@@ -704,10 +706,39 @@ function getTableAlignments(line) {
         while (i < lines.length) {
           const bodyLine = lines[i];
           const bodyTrimmed = bodyLine.trim();
-          if (!bodyTrimmed || !bodyTrimmed.includes('|')) {
+          if (!bodyTrimmed) {
+            // Look ahead past blank lines: if another pipe-delimited row continues this table, keep going
+            let nextIdx = i + 1;
+            while (nextIdx < lines.length && !lines[nextIdx].trim()) {
+              nextIdx++;
+            }
+            const nextTrimmed = nextIdx < lines.length ? lines[nextIdx].trim() : '';
+            const nextIsTableRow =
+              nextTrimmed.startsWith('|') &&
+              (nextTrimmed.match(/\|/g) || []).length >= 2 &&
+              !(nextIdx + 1 < lines.length && isTableDelimiter(lines[nextIdx + 1]));
+            if (nextIsTableRow) {
+              i = nextIdx;
+              continue;
+            }
             break;
           }
-          bodyRows.push(parseTableRow(bodyLine));
+          if (!bodyTrimmed.includes('|')) {
+            if (bodyRows.length === 0 && /^:?-{3,}:?$/.test(bodyTrimmed)) {
+              i++;
+              continue;
+            }
+            break;
+          }
+          if (isTableDelimiter(bodyLine)) {
+            i++;
+            continue;
+          }
+          const parsedRow = parseTableRow(bodyLine);
+          while (parsedRow.length < headerRow.length) {
+            parsedRow.push('');
+          }
+          bodyRows.push(parsedRow.slice(0, headerRow.length));
           i++;
         }
 
