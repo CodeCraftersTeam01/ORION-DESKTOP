@@ -297,6 +297,269 @@ fn map_tool_name(name: &str) -> String {
     }
 }
 
+fn decode_html_entities(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    decode_html_entities(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn html_attr(tag: &str, attr_name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let needle = attr_name.to_ascii_lowercase();
+    let nbytes = needle.as_bytes();
+    let mut i = 0;
+    while i + nbytes.len() < bytes.len() {
+        if &bytes[i..i + nbytes.len()] == nbytes {
+            let before_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
+            let mut j = i + nbytes.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if before_ok && j < bytes.len() && bytes[j] == b'=' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= tag.len() {
+                    return None;
+                }
+                let quote = bytes[j];
+                if quote == b'"' || quote == b'\'' {
+                    let start = j + 1;
+                    if let Some(rel_end) = tag[start..].find(quote as char) {
+                        return Some(decode_html_entities(&tag[start..start + rel_end]));
+                    }
+                } else {
+                    let start = j;
+                    let end = tag[start..]
+                        .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+                        .map(|r| start + r)
+                        .unwrap_or(tag.len());
+                    return Some(decode_html_entities(&tag[start..end]));
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn html_has_bool_attr(tag: &str, attr_name: &str) -> bool {
+    let lower = tag.to_ascii_lowercase();
+    let needle = attr_name.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let nbytes = needle.as_bytes();
+    let mut i = 0;
+    while i + nbytes.len() <= bytes.len() {
+        if &bytes[i..i + nbytes.len()] == nbytes {
+            let before_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
+            let after_idx = i + nbytes.len();
+            let after_ok = after_idx == bytes.len()
+                || bytes[after_idx].is_ascii_whitespace()
+                || matches!(bytes[after_idx], b'>' | b'/' | b'=');
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn extract_tag_inner_text(html: &str, tag_name: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let open_pat = format!("<{}", tag_name);
+    let close_pat = format!("</{}>", tag_name);
+    let open_idx = lower.find(&open_pat)?;
+    let gt_rel = html[open_idx..].find('>')?;
+    let content_start = open_idx + gt_rel + 1;
+    let close_rel = lower[content_start..].find(&close_pat)?;
+    let cleaned = strip_html_tags(&html[content_start..content_start + close_rel]);
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn parse_html_form_for_ui(html: &str) -> (String, Vec<String>, Vec<Value>) {
+    let question = extract_tag_inner_text(html, "legend")
+        .or_else(|| extract_tag_inner_text(html, "h3"))
+        .or_else(|| extract_tag_inner_text(html, "h2"))
+        .or_else(|| extract_tag_inner_text(html, "h4"))
+        .or_else(|| extract_tag_inner_text(html, "p"))
+        .unwrap_or_else(|| "Konfirmasi diperlukan".to_string());
+
+    let mut fields_order: Vec<String> = Vec::new();
+    let mut field_kinds: HashMap<String, String> = HashMap::new();
+    let mut field_options: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut field_defaults: HashMap<String, String> = HashMap::new();
+
+    // Scan tags sequentially
+    let mut pos = 0;
+    let bytes = html.as_bytes();
+    while pos < bytes.len() {
+        let Some(lt_rel) = html[pos..].find('<') else { break };
+        let lt = pos + lt_rel;
+        let Some(gt_rel) = html[lt..].find('>') else { break };
+        let gt = lt + gt_rel;
+        let tag = &html[lt..=gt];
+        let tag_lower = tag.to_ascii_lowercase();
+        pos = gt + 1;
+
+        if tag_lower.starts_with("<input") && (tag_lower.len() == 6 || tag_lower.as_bytes()[6].is_ascii_whitespace()) {
+            let Some(name) = html_attr(tag, "name").filter(|s| !s.is_empty()) else { continue };
+            let input_type = html_attr(tag, "type")
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_else(|| "text".to_string());
+            if input_type == "hidden" || input_type == "submit" || input_type == "button" {
+                continue;
+            }
+            if !field_kinds.contains_key(&name) {
+                fields_order.push(name.clone());
+                let kind = match input_type.as_str() {
+                    "radio" => "radio",
+                    "checkbox" => "checkbox",
+                    _ => "text",
+                };
+                field_kinds.insert(name.clone(), kind.to_string());
+            }
+            if input_type == "radio" || input_type == "checkbox" {
+                let checked = html_has_bool_attr(tag, "checked");
+                // Grab trailing label text up to closing </label> or next <input/<br/<div/<fieldset
+                let tail = &html[pos..];
+                let tail_lower = tail.to_ascii_lowercase();
+                let end_rel = tail_lower
+                    .find("</label>")
+                    .or_else(|| tail_lower.find("<input"))
+                    .or_else(|| tail_lower.find("</fieldset>"))
+                    .unwrap_or(tail.len().min(200));
+                let label_text = strip_html_tags(&tail[..end_rel]);
+                let raw_val = html_attr(tag, "value").unwrap_or_else(|| {
+                    if !label_text.is_empty() {
+                        label_text.clone()
+                    } else {
+                        "on".to_string()
+                    }
+                });
+                let display_label = if !label_text.is_empty() {
+                    label_text
+                } else {
+                    raw_val.clone()
+                };
+                field_options.entry(name.clone()).or_default().push(json!({
+                    "label": display_label,
+                    "value": raw_val,
+                    "checked": checked,
+                }));
+            } else if let Some(val) = html_attr(tag, "value") {
+                field_defaults.insert(name, val);
+            }
+        } else if tag_lower.starts_with("<select") && (tag_lower.len() == 7 || tag_lower.as_bytes()[7].is_ascii_whitespace()) {
+            let Some(name) = html_attr(tag, "name").filter(|s| !s.is_empty()) else { continue };
+            let is_multi = html_has_bool_attr(tag, "multiple");
+            if !field_kinds.contains_key(&name) {
+                fields_order.push(name.clone());
+                field_kinds.insert(
+                    name.clone(),
+                    if is_multi { "multiselect" } else { "select" }.to_string(),
+                );
+            }
+            let tail_lower = html[pos..].to_ascii_lowercase();
+            let select_end = tail_lower.find("</select>").map(|r| pos + r).unwrap_or(html.len());
+            let inner = &html[pos..select_end];
+            let mut opt_pos = 0;
+            while opt_pos < inner.len() {
+                let Some(o_lt_rel) = inner[opt_pos..].to_ascii_lowercase().find("<option") else { break };
+                let o_lt = opt_pos + o_lt_rel;
+                let Some(o_gt_rel) = inner[o_lt..].find('>') else { break };
+                let o_gt = o_lt + o_gt_rel;
+                let o_tag = &inner[o_lt..=o_gt];
+                let o_close = inner[o_gt + 1..]
+                    .to_ascii_lowercase()
+                    .find("</option>")
+                    .map(|r| o_gt + 1 + r)
+                    .unwrap_or(inner.len());
+                let label_text = strip_html_tags(&inner[o_gt + 1..o_close]);
+                let raw_val = html_attr(o_tag, "value").unwrap_or_else(|| label_text.clone());
+                let display_label = if !label_text.is_empty() {
+                    label_text
+                } else {
+                    raw_val.clone()
+                };
+                let selected = html_has_bool_attr(o_tag, "selected");
+                if !raw_val.is_empty() {
+                    field_options.entry(name.clone()).or_default().push(json!({
+                        "label": display_label,
+                        "value": raw_val,
+                        "checked": selected,
+                    }));
+                }
+                opt_pos = o_close.saturating_add(9).min(inner.len());
+            }
+            pos = (select_end + 9).min(html.len());
+        } else if tag_lower.starts_with("<textarea") && (tag_lower.len() == 9 || tag_lower.as_bytes()[9].is_ascii_whitespace()) {
+            let Some(name) = html_attr(tag, "name").filter(|s| !s.is_empty()) else { continue };
+            if !field_kinds.contains_key(&name) {
+                fields_order.push(name.clone());
+                field_kinds.insert(name, "text".to_string());
+            }
+        }
+    }
+
+    let parsed_fields: Vec<Value> = fields_order
+        .iter()
+        .map(|name| {
+            let kind = field_kinds.get(name).cloned().unwrap_or_else(|| "text".to_string());
+            let opts = field_options.get(name).cloned().unwrap_or_default();
+            let def = field_defaults.get(name).cloned().unwrap_or_default();
+            json!({
+                "name": name,
+                "kind": kind,
+                "options": opts,
+                "defaultValue": def,
+            })
+        })
+        .collect();
+
+    let primary_options: Vec<String> = parsed_fields
+        .first()
+        .and_then(|f| f.get("options"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|o| o.get("label").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    (question, primary_options, parsed_fields)
+}
+
 fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity((input.len() * 3) / 4);
     let mut buf: u32 = 0;
@@ -575,6 +838,22 @@ fn extract_tool_text(raw: &Value) -> String {
     serde_json::to_string_pretty(raw).unwrap_or_default()
 }
 
+fn extract_path_from_patch_text(raw: &str) -> Option<String> {
+    for line in raw.lines().take(20) {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('[') {
+            if let Some(end) = rest.find(']') {
+                let inside = &rest[..end];
+                let path_part = inside.split('#').next().unwrap_or("").trim();
+                if !path_part.is_empty() && !path_part.contains(' ') {
+                    return Some(path_part.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn format_tool_result_for_ui(
     mapped_tool: &str,
     raw_result: &Value,
@@ -588,6 +867,14 @@ fn format_tool_result_for_ui(
         .and_then(|v| v.as_str());
     let parsed_diff = diff_str.and_then(parse_unified_diff);
 
+    let extracted_patch_path = args
+        .get("patch")
+        .or_else(|| args.get("diff"))
+        .or_else(|| args.get("input"))
+        .and_then(|v| v.as_str())
+        .and_then(extract_path_from_patch_text)
+        .or_else(|| extract_path_from_patch_text(&text));
+
     let file_path = args
         .get("path")
         .and_then(|v| v.as_str())
@@ -598,6 +885,7 @@ fn format_tool_result_for_ui(
                 .and_then(|d| d.get("path"))
                 .and_then(|v| v.as_str())
         })
+        .or(extracted_patch_path.as_deref())
         .unwrap_or("");
 
     let mut obj = serde_json::Map::new();
@@ -1093,6 +1381,30 @@ impl RpcHandle {
         let cli_path = resolve_engine_cli()
             .ok_or_else(|| "Orion CLI Engine (cli.ts) tidak ditemukan.".to_string())?;
 
+        const DESKTOP_EXECUTION_DIRECTIVE: &str = "\
+Orion Desktop On-Point Execution & Antigravity Swarm Discipline:\n\
+- BE ON-POINT & FAST (especially in High/XHigh/Max modes): Think sharply and concisely — identify the root cause and exact next tool call in a few sentences, then ACT immediately. NEVER draft full files inside reasoning/thinking blocks, NEVER repeat plans or 'already written above', and NEVER ramble for minutes before acting.\n\
+- CLEAN TOOL CALLS (zero avoidable errors):\n\
+  1. Before calling `edit`, ALWAYS `read` the exact line range you plan to modify (never anchor `edit` on lines only seen in `grep` or a folded summary).\n\
+  2. Prefer native `find`, `grep`, `read`, `write`, `edit` tools over fragile chained `bash` pipelines (`cd ...; find ... | ...`). Use `bash` for actual commands (build, test, lint, git, install).\n\
+  3. Never pass `.md` files (such as SKILL.md) to `eval` or any code interpreter; always read them with `read`.\n\
+- NO PROCESS BLOAT: Do NOT write redundant design/plan markdown files or run meta-process skills (using-superpowers, brainstorming, writing-plans, subagent-driven-development) unless explicitly requested; load at most 1-2 directly relevant skills.\n\
+- Never ask the user the same question twice. If the request is clear, execute directly (at most 1 concise `ask` only if genuinely blocked).\n\
+- ANTIGRAVITY SWARM COORDINATOR MODE (when using subagents):\n\
+  1. The parent agent acts strictly as Coordinator & Verifier: split the goal into non-overlapping slices with explicit file ownership and acceptance criteria, then dispatch the requested subagents (max 3-5 unless user specifies otherwise).\n\
+  2. WAIT & MONITOR: While subagents are running, DO NOT write or edit files owned by any active subagent and DO NOT duplicate their work in the parent turn.\n\
+  3. Every subagent brief MUST instruct the worker to execute its assigned files directly, skip meta-process skills, never ask the user questions, and report exact changed files + verification results back to the parent.\n\
+  4. VERIFY & TARGETED REVISION: After all subagents report back, verify the combined result (lint/build/tests/goal check). If a specific slice has an error or misses the goal, send a targeted revision ONLY to the subagent responsible for that slice until everything passes.\n\
+- BUILT-IN SKILLS (apply automatically without unnecessary ceremony):\n\
+  1. `ponytail`: Write the minimal complete diff; avoid speculative wrappers or unrequested boilerplate.\n\
+  2. `graphify`: If `graphify-out/graph.json` exists in the workspace, run `graphify query \"<question>\"` BEFORE broad greps and refresh with `graphify update .` after edits. When working on a multi-file repo without `graphify-out/` yet and `skill://graphify` / `graphify` CLI is installed, build its fast AST knowledge graph (`graphify-out/`) via `skill://graphify` so persistent nodes stay in the workspace.\n\\
+  3. `antislop`: For UI/frontend tasks, read `skill://antislop` and `skill://antislop-ui` once (skip the install wizard and never ask the antislop mode question more than once).\n\
+  4. `superpowers`: For bugs, apply `skill://systematic-debugging` (root cause first), and before claiming done run fresh verification (`skill://verification-before-completion`).\n\
+- SINGLE PERSISTENT TODO LIST & ZERO-RESET RECOVERY:\n\
+  1. Create ONE todo list at the start of a multi-step task and maintain that exact list for the entire run. NEVER wipe, replace, or recreate a new todo list mid-task; only update item statuses (`in_progress` -> `completed`) as you advance.\n\
+  2. When an `edit` tool call fails or rejects a hunk, read ONLY the exact 15-20 lines around the failing hunk and immediately retry ONLY that edit. NEVER restart from step 1, NEVER re-read `package.json`, skills, or already-finished files, and NEVER rewrite files you already created.\n\
+- Finish with one focused verification (lint/build/test) and a concise, direct summary.";
+
         let cwd = effective_workspace_root(&self.workspace_root);
         let mut cmd = Command::new(&bun_bin);
         cmd.arg(&cli_path)
@@ -1100,12 +1412,15 @@ impl RpcHandle {
             .arg("rpc-ui")
             .arg("--cwd")
             .arg(&cwd)
+            .arg("--append-system-prompt")
+            .arg(DESKTOP_EXECUTION_DIRECTIVE)
             .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        cmd.env("PATH", crate::workspace::enriched_path_env());
         if std::env::var("PI_CONFIG_DIR").is_err() {
             cmd.env("PI_CONFIG_DIR", ".orion-cli");
         }
@@ -1519,6 +1834,15 @@ impl RpcHandle {
                 })
                 .unwrap_or_default();
             (q_text, opts, qs)
+        } else if method == "form" {
+            let html = frame
+                .get("html")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if html.trim().is_empty() {
+                return;
+            }
+            parse_html_form_for_ui(html)
         } else if matches!(method, "select" | "confirm" | "input" | "editor") {
             let opts = if method == "confirm" {
                 vec!["Ya, lanjutkan".to_string(), "Tidak, batalkan".to_string()]
@@ -2742,6 +3066,86 @@ impl RpcEngineManager {
                     )
                 }
             }
+            "form" => {
+                if cancelled || selected.is_empty() {
+                    (
+                        json!({
+                            "type": "extension_ui_response",
+                            "id": entry.rpc_id,
+                            "cancelled": true,
+                        }),
+                        String::new(),
+                        true,
+                    )
+                } else {
+                    let req_index = payload.get("index").and_then(|v| v.as_i64());
+                    let mut data_map = serde_json::Map::new();
+                    for (idx, field) in entry.questions.iter().enumerate() {
+                        let Some(name) = field.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                            continue;
+                        };
+                        let kind = field.get("kind").and_then(|v| v.as_str()).unwrap_or("text");
+                        let is_array = matches!(kind, "checkbox" | "multiselect");
+                        let opts = field
+                            .get("options")
+                            .and_then(|v| v.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+
+                        if idx == 0 {
+                            let resolved_val = if let Some(i) = req_index.filter(|&i| i >= 0) {
+                                opts.get(i as usize)
+                                    .and_then(|o| o.get("value").and_then(|v| v.as_str()))
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| selected.clone())
+                            } else {
+                                opts.iter()
+                                    .find(|o| {
+                                        o.get("label").and_then(|v| v.as_str()) == Some(selected.as_str())
+                                            || o.get("value").and_then(|v| v.as_str()) == Some(selected.as_str())
+                                    })
+                                    .and_then(|o| o.get("value").and_then(|v| v.as_str()))
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| selected.clone())
+                            };
+                            if is_array {
+                                data_map.insert(name.to_string(), json!([resolved_val]));
+                            } else {
+                                data_map.insert(name.to_string(), json!(resolved_val));
+                            }
+                        } else if is_array {
+                            let checked_vals: Vec<String> = opts
+                                .iter()
+                                .filter(|o| o.get("checked").and_then(|v| v.as_bool()).unwrap_or(false))
+                                .filter_map(|o| o.get("value").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                                .collect();
+                            data_map.insert(name.to_string(), json!(checked_vals));
+                        } else if !opts.is_empty() {
+                            let default_opt = opts
+                                .iter()
+                                .find(|o| o.get("checked").and_then(|v| v.as_bool()).unwrap_or(false))
+                                .or_else(|| opts.first())
+                                .and_then(|o| o.get("value").and_then(|v| v.as_str()))
+                                .unwrap_or("");
+                            if !default_opt.is_empty() {
+                                data_map.insert(name.to_string(), json!(default_opt));
+                            }
+                        } else {
+                            let def = field.get("defaultValue").and_then(|v| v.as_str()).unwrap_or("");
+                            data_map.insert(name.to_string(), json!(def));
+                        }
+                    }
+                    (
+                        json!({
+                            "type": "extension_ui_response",
+                            "id": entry.rpc_id,
+                            "data": Value::Object(data_map),
+                        }),
+                        selected.clone(),
+                        false,
+                    )
+                }
+            }
             "confirm" => {
                 let confirmed = if let Some(b) = payload.as_bool() {
                     b
@@ -3436,5 +3840,55 @@ User request:\n{}",
                 h.dispose().await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_path_from_patch_text, format_tool_result_for_ui, parse_html_form_for_ui};
+    use serde_json::json;
+
+    #[test]
+    fn parses_radio_and_select_html_forms() {
+        let html = r#"
+            <form>
+              <fieldset>
+                <legend>Pilih mode antislop?</legend>
+                <label><input type="radio" name="mode" value="during" checked> Selama pengerjaan</label>
+                <label><input type="radio" name="mode" value="audit"> Setelah selesai sebagai audit</label>
+              </fieldset>
+            </form>
+        "#;
+        let (q, opts, fields) = parse_html_form_for_ui(html);
+        assert_eq!(q, "Pilih mode antislop?");
+        assert_eq!(opts, vec!["Selama pengerjaan", "Setelah selesai sebagai audit"]);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0]["name"], "mode");
+        assert_eq!(fields[0]["kind"], "radio");
+        assert_eq!(fields[0]["options"][0]["value"], "during");
+        assert_eq!(fields[0]["options"][1]["value"], "audit");
+    }
+
+    #[test]
+    fn extracts_patch_path_and_populates_tool_result_path() {
+        let patch = "[../server/db.js#9342]\n70:async function createSchema(conn) {";
+        assert_eq!(
+            extract_path_from_patch_text(patch),
+            Some("../server/db.js".to_string())
+        );
+
+        let raw_result = json!({
+            "content": [{ "type": "text", "text": patch }]
+        });
+        let formatted = format_tool_result_for_ui("edit_file", &raw_result, false, &json!({}));
+        assert_eq!(formatted["path"], "../server/db.js");
+
+        let formatted_from_args = format_tool_result_for_ui(
+            "edit_file",
+            &json!({ "content": [{ "type": "text", "text": "Edited" }] }),
+            false,
+            &json!({ "patch": patch }),
+        );
+        assert_eq!(formatted_from_args["path"], "../server/db.js");
     }
 }

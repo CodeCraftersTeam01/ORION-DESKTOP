@@ -2,7 +2,7 @@ use chrono::Utc;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -27,7 +27,8 @@ impl ConfigStore {
             .join(".orion");
 
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -599,10 +600,201 @@ impl ConfigStore {
             }
         }
 
+        // Sync all custom providers + models to ~/.orion-cli/agent/models.yml so Orion CLI reads them immediately
+        self.sync_providers_to_cli_models_yml(&providers);
+
         json!({
             "success": true,
             "message": "Provider config tersinkronisasi ke sistem."
         })
+    }
+
+    fn sync_providers_to_cli_models_yml(&self, providers: &[Value]) {
+        let Some(home) = dirs::home_dir() else {
+            return;
+        };
+        let agent_dir = home.join(".orion-cli").join("agent");
+        let _ = fs::create_dir_all(&agent_dir);
+        let yml_path = agent_dir.join("models.yml");
+        let existing = fs::read_to_string(&yml_path).unwrap_or_default();
+
+        // Preserve any non-orion-custom blocks (such as # orion-managed:start ... # orion-managed:end)
+        let mut preserved_lines: Vec<String> = Vec::new();
+        let mut inside_custom_block = false;
+        let mut has_providers_header = false;
+        for line in existing.lines() {
+            let trimmed = line.trim();
+            if trimmed == "providers:" {
+                has_providers_header = true;
+                continue;
+            }
+            if trimmed.starts_with("# orion-custom-") && trimmed.ends_with(":start") {
+                inside_custom_block = true;
+                continue;
+            }
+            if trimmed.starts_with("# orion-custom-") && trimmed.ends_with(":end") {
+                inside_custom_block = false;
+                continue;
+            }
+            if !inside_custom_block {
+                preserved_lines.push(line.to_string());
+            }
+        }
+
+        let yaml_escape = |s: &str| -> String {
+            s.replace('\\', "\\\\").replace('"', "\\\"")
+        };
+
+        let slugify = |name: &str, fallback_id: &str| -> String {
+            let raw = if !name.trim().is_empty() { name } else { fallback_id }
+                .to_lowercase()
+                .replace("(official)", "");
+            let mut slug = String::with_capacity(raw.len());
+            let mut prev_dash = false;
+            for ch in raw.chars() {
+                if ch.is_ascii_alphanumeric() {
+                    slug.push(ch);
+                    prev_dash = false;
+                } else if !prev_dash && !slug.is_empty() {
+                    slug.push('-');
+                    prev_dash = true;
+                }
+            }
+            let out = slug.trim_matches('-').to_string();
+            if out.is_empty() { "custom-provider".to_string() } else { out }
+        };
+
+        let mut custom_blocks: Vec<String> = Vec::new();
+        let mut used_slugs: HashSet<String> = HashSet::new();
+
+        for prov in providers {
+            let from_cli = prov.get("fromCliAuth").and_then(Value::as_bool).unwrap_or(false);
+            let prov_id = prov.get("id").and_then(Value::as_str).unwrap_or("");
+            let template_id = prov.get("templateId").and_then(Value::as_str).unwrap_or("");
+            if from_cli || prov_id.starts_with("cli-") || template_id == "orion" || prov_id == "orion" {
+                continue;
+            }
+
+            let base_url = prov
+                .get("baseUrl")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if base_url.is_empty() {
+                continue;
+            }
+
+            let api_key = prov
+                .get("apiKeys")
+                .and_then(Value::as_array)
+                .and_then(|keys| {
+                    keys.iter()
+                        .find(|k| k.get("active").and_then(Value::as_bool).unwrap_or(false))
+                        .or_else(|| keys.first())
+                        .and_then(|k| k.get("key").and_then(Value::as_str))
+                })
+                .or_else(|| prov.get("apiKey").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|k| !k.is_empty() && *k != "__cli_managed__")
+                .unwrap_or("none");
+
+            let api_type = prov
+                .get("apiType")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("openai-completions");
+
+            let models_arr = prov.get("models").and_then(Value::as_array);
+            let mut model_entries: Vec<(String, bool)> = Vec::new();
+            let mut seen_models: HashSet<String> = HashSet::new();
+            if let Some(arr) = models_arr {
+                // Include enabled models; if none are enabled yet, include all registered models so CLI can see them immediately
+                let any_enabled = arr
+                    .iter()
+                    .any(|m| m.get("enabled").and_then(Value::as_bool).unwrap_or(false));
+                for m in arr {
+                    let is_enabled = m.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                    if any_enabled && !is_enabled {
+                        continue;
+                    }
+                    if !any_enabled && model_entries.len() >= 50 {
+                        break;
+                    }
+                    let id_opt = m
+                        .as_str()
+                        .or_else(|| m.get("id").and_then(Value::as_str))
+                        .or_else(|| m.get("id").and_then(|v| v.get("id")).and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let Some(mid) = id_opt else { continue };
+                    if !seen_models.insert(mid.to_string()) {
+                        continue;
+                    }
+                    let lower_mid = mid.to_ascii_lowercase();
+                    let bare_mid = lower_mid.rsplit('/').next().unwrap_or(&lower_mid);
+                    let is_legacy_non_reasoning = matches!(
+                        bare_mid,
+                        "agnes" | "agnes-2.5-flash" | "agnes-3.0-flash"
+                    ) || bare_mid.contains("flash-lite")
+                        || bare_mid.starts_with("gpt-4o")
+                        || bare_mid.starts_with("gpt-4-turbo")
+                        || bare_mid.starts_with("gpt-3.5");
+                    let reasoning = m
+                        .get("supportsReasoning")
+                        .or_else(|| m.get("reasoning"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(!is_legacy_non_reasoning);
+                    model_entries.push((mid.to_string(), reasoning));
+                }
+            }
+            if model_entries.is_empty() {
+                continue;
+            }
+
+            let name = prov.get("name").and_then(Value::as_str).unwrap_or("");
+            let mut slug = slugify(name, prov_id);
+            if !used_slugs.insert(slug.clone()) {
+                slug = slugify(prov_id, &format!("{slug}-2"));
+                used_slugs.insert(slug.clone());
+            }
+
+            let mut block = String::new();
+            block.push_str(&format!("  # orion-custom-{slug}:start\n"));
+            block.push_str(&format!("  {slug}:\n"));
+            block.push_str(&format!("    baseUrl: \"{}\"\n", yaml_escape(base_url)));
+            block.push_str(&format!("    apiKey: \"{}\"\n", yaml_escape(api_key)));
+            block.push_str(&format!("    api: \"{}\"\n", yaml_escape(api_type)));
+            block.push_str("    authHeader: true\n");
+            block.push_str("    models:\n");
+            for (mid, reasoning) in model_entries {
+                block.push_str(&format!("      - id: \"{}\"\n", yaml_escape(&mid)));
+                if reasoning {
+                    block.push_str("        reasoning: true\n");
+                    block.push_str("        thinking:\n");
+                    block.push_str("          mode: \"effort\"\n");
+                    block.push_str("          efforts: [\"minimal\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"]\n");
+                }
+            }
+            block.push_str(&format!("  # orion-custom-{slug}:end"));
+            custom_blocks.push(block);
+        }
+
+        if custom_blocks.is_empty() && !has_providers_header && preserved_lines.is_empty() {
+            return;
+        }
+
+        let mut final_yml = String::from("providers:\n");
+        for b in custom_blocks {
+            final_yml.push_str(&b);
+            final_yml.push('\n');
+        }
+        for line in preserved_lines {
+            if !line.trim().is_empty() {
+                final_yml.push_str(&line);
+                final_yml.push('\n');
+            }
+        }
+        let _ = fs::write(&yml_path, final_yml);
     }
 
     pub async fn fetch_provider_models(&self, body: &Value) -> Value {
@@ -717,10 +909,17 @@ impl ConfigStore {
                 if let Some(fb) = cli_fallback_models() {
                     return fb;
                 }
+                let detail = if err.is_timeout() {
+                    "Timeout (>60 detik) — server /models tidak merespons tepat waktu".to_string()
+                } else if err.is_connect() {
+                    format!("Koneksi ditolak/gagal tersambung ({err})")
+                } else {
+                    err.to_string()
+                };
                 return json!({
                     "success": false,
                     "models": [],
-                    "message": format!("Gagal menghubungi {models_url}: {err}")
+                    "message": format!("Gagal menghubungi {models_url}: {detail}")
                 });
             }
         };
@@ -1593,6 +1792,71 @@ impl ConfigStore {
             "platforms": platforms
         })
     }
+
+    pub fn seed_builtin_skills(&self, resource_dir: Option<PathBuf>) {
+        let Some(home) = dirs::home_dir() else {
+            return;
+        };
+        let dest_root = home.join(".orion-cli").join("agent").join("skills");
+
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(res_dir) = resource_dir {
+            candidates.push(res_dir.join("resources").join("builtin-skills"));
+            candidates.push(res_dir.join("builtin-skills"));
+        }
+        candidates.push(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("resources")
+                .join("builtin-skills"),
+        );
+
+        for src_root in candidates {
+            if src_root.is_dir() {
+                let _ = seed_builtin_skills_from_dir(&src_root, &dest_root);
+                break;
+            }
+        }
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn seed_builtin_skills_from_dir(src_root: &Path, dest_root: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(src_root) else {
+        return 0;
+    };
+    if fs::create_dir_all(dest_root).is_err() {
+        return 0;
+    }
+
+    let mut seeded = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() || !path.join("SKILL.md").is_file() {
+            continue;
+        }
+        let target_dir = dest_root.join(entry.file_name());
+        if target_dir.join("SKILL.md").is_file() {
+            continue;
+        }
+        if copy_dir_recursive(&path, &target_dir).is_ok() {
+            seeded += 1;
+        }
+    }
+    seeded
 }
 
 // =============================================================================
@@ -1820,4 +2084,44 @@ fn extract_skill_commands(skill_id: &str, parsed: &ParsedSkill, raw_content: &st
     }
 
     commands
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seed_builtin_skills_from_dir;
+    use std::fs;
+
+    #[test]
+    fn seed_builtin_skills_copies_missing_and_preserves_existing() {
+        let base = std::env::temp_dir().join(format!(
+            "orion-seed-skills-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let src = base.join("src");
+        let dst = base.join("dst");
+
+        fs::create_dir_all(src.join("graphify")).unwrap();
+        fs::write(src.join("graphify").join("SKILL.md"), "# graphify").unwrap();
+        fs::create_dir_all(src.join("ponytail")).unwrap();
+        fs::write(src.join("ponytail").join("SKILL.md"), "# ponytail builtin").unwrap();
+
+        fs::create_dir_all(dst.join("ponytail")).unwrap();
+        fs::write(dst.join("ponytail").join("SKILL.md"), "# custom ponytail").unwrap();
+
+        let seeded = seed_builtin_skills_from_dir(&src, &dst);
+        assert_eq!(seeded, 1);
+        assert_eq!(
+            fs::read_to_string(dst.join("graphify").join("SKILL.md")).unwrap(),
+            "# graphify"
+        );
+        assert_eq!(
+            fs::read_to_string(dst.join("ponytail").join("SKILL.md")).unwrap(),
+            "# custom ponytail"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

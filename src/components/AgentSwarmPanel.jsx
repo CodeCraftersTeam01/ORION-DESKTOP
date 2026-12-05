@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Check, X, Loader2, ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
+import { Check, X, ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
 
 function buildWorkersFromArgs(args, status) {
   if (!args || typeof args !== 'object') return null;
@@ -110,7 +110,11 @@ const AgentSwarmPanel = React.memo(function AgentSwarmPanel({ swarm, args, statu
     <div className="ag-swarm-panel">
       <div className="ag-swarm-header">
         <span className="ag-swarm-heading">
-          {isRunning ? <Loader2 size={13} className="ag-swarm-ico spin" /> : <Check size={13} className="ag-swarm-ico ok" />}
+          {isRunning ? (
+            <span className="ag-live-activity-dots is-compact" aria-hidden="true">
+              <span /><span /><span /><span />
+            </span>
+          ) : <Check size={13} className="ag-swarm-ico ok" />}
           <span>Subagents</span>
         </span>
         <span className="ag-swarm-meta">
@@ -148,7 +152,11 @@ const AgentSwarmPanel = React.memo(function AgentSwarmPanel({ swarm, args, statu
                 <span className="ag-swarm-status-ico">
                   {w.status === 'completed' && <Check size={12} className="ag-swarm-ico ok" />}
                   {(w.status === 'failed' || w.status === 'aborted') && <X size={12} className="ag-swarm-ico err" />}
-                  {(w.status === 'running' || w.status === 'pending') && <Loader2 size={12} className="ag-swarm-ico spin" />}
+                  {(w.status === 'running' || w.status === 'pending') && (
+                    <span className="ag-live-activity-dots is-compact" aria-hidden="true">
+                      <span /><span /><span /><span />
+                    </span>
+                  )}
                 </span>
 
                 <span className="ag-swarm-name">{w.id}</span>
@@ -190,7 +198,9 @@ const AgentSwarmPanel = React.memo(function AgentSwarmPanel({ swarm, args, statu
                       ))}
                       {w.currentTool && (
                         <div className="ag-swarm-tool-entry is-live">
-                          <Loader2 size={11} className="ag-swarm-ico spin" />
+                          <span className="ag-live-activity-dots is-compact" aria-hidden="true">
+                            <span /><span /><span /><span />
+                          </span>
                           <span className="ag-swarm-tool-tag">{formatToolLabel(w.currentTool)}</span>
                           <span className="ag-swarm-tool-args">{w.currentToolArgs || w.currentToolIntent || 'menjalankan…'}</span>
                         </div>

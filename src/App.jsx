@@ -563,9 +563,15 @@ export default function App() {
   const [activeSkill, setActiveSkill] = useState(null);
   const [attachments, setAttachments] = useState([]);
   const [previewImage, setPreviewImage] = useState(null);
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [runningSessionIds, setRunningSessionIds] = useState([]);
+  const runningSessionIdsRef = useRef(runningSessionIds);
+  runningSessionIdsRef.current = runningSessionIds;
+  const isGenerating = runningSessionIds.includes(activeSessionId);
   const isGeneratingRef = useRef(isGenerating);
   isGeneratingRef.current = isGenerating;
+  const isAnyGenerating = runningSessionIds.length > 0;
+  const isAnyGeneratingRef = useRef(isAnyGenerating);
+  isAnyGeneratingRef.current = isAnyGenerating;
   const [queuedMessages, setQueuedMessages] = useState([]);
   const [agentState, setAgentState] = useState(null);
   const [isEngineMenuOpen, setIsEngineMenuOpen] = useState(false);
@@ -687,9 +693,19 @@ export default function App() {
 
   const updateToolCallInSession = (toolCallId, patch) => {
     const targetId = activeSessionIdRef.current;
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.id === targetId
+    setSessions((prev) => {
+      const hasInTarget = prev.some(
+        (s) =>
+          s.id === targetId &&
+          (s.messages || []).some(
+            (m) =>
+              (m.toolCalls || []).some((tc) => tc.id === toolCallId) ||
+              (m.timeline || []).some((item) => item.kind === 'tool' && item.id === toolCallId)
+          )
+      );
+      const shouldMatchTarget = !hasInTarget || s.id === targetId;
+      return prev.map((s) =>
+        shouldMatchTarget && (!hasInTarget || s.id === targetId)
           ? {
               ...s,
               messages: (s.messages || []).map((m) => ({
@@ -705,8 +721,8 @@ export default function App() {
               })),
             }
           : s
-      )
-    );
+      );
+    });
   };
 
   const handleApproveTool = async (toolCallId, baseCmd = null) => {
@@ -2359,7 +2375,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
   const isUserAtBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const lastAutoOpenedSwarmRef = useRef('');
-  const abortControllerRef = useRef(null);
+  const abortControllersBySessionRef = useRef(new Map());
   const warmedSessionKeysRef = useRef(new Set());
 
   const activeSessionForWarm = sessions.find((s) => s.id === activeSessionId) || sessions[0];
@@ -2408,7 +2424,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
   const hydratingSessionIdsRef = useRef(new Set());
 
   const hydrateSessionMessages = useCallback(async (sessionId, force = false) => {
-    if (!sessionId || isGeneratingRef.current) return;
+    if (!sessionId || runningSessionIdsRef.current.includes(sessionId)) return;
     if (!force && hydratingSessionIdsRef.current.has(sessionId)) return;
     hydratingSessionIdsRef.current.add(sessionId);
     try {
@@ -2465,7 +2481,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
   }, []);
 
   const fetchServerSessions = useCallback(async (isInitial = false, forceRefresh = false) => {
-    if (isGeneratingRef.current) return;
+    if (isInitial && isAnyGeneratingRef.current) return;
     try {
       const res = await fetch('/api/chat/sessions?summary=1');
       if (!res.ok) return;
@@ -2539,12 +2555,16 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
       // Subsequent syncs (SSE / focus / visibility / fallback poll):
       // Update lightweight summary metadata while preserving already-loaded messages in memory.
       const hasNewerData = forceRefresh || serverUpdated > lastServerUpdatedAtRef.current;
-      if (hasNewerData && !isGeneratingRef.current && !isSyncingSessionsRef.current) {
+      if (hasNewerData && !isSyncingSessionsRef.current) {
         if (serverUpdated) lastServerUpdatedAtRef.current = serverUpdated;
         setSessions((prevSessions) => {
           const prevMap = new Map((prevSessions || []).map((s) => [s.id, s]));
+          const activeRunning = new Set(runningSessionIdsRef.current);
           const merged = serverSessions.map((srv) => {
             const local = prevMap.get(srv.id);
+            if (local && activeRunning.has(local.id)) {
+              return local;
+            }
             const hasSrvMessages = Array.isArray(srv.messages);
             const srvMsgs = hasSrvMessages ? srv.messages : [];
             const expectedCount = typeof srv.messageCount === 'number' ? srv.messageCount : srvMsgs.length;
@@ -2659,7 +2679,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
 
   // Lazy-load active session messages whenever switching to an unhydrated session
   useEffect(() => {
-    if (!activeSessionId || isGeneratingRef.current) return;
+    if (!activeSessionId || runningSessionIdsRef.current.includes(activeSessionId)) return;
     const target = (sessionsRef.current || []).find((s) => s.id === activeSessionId);
     if (!target || target._messagesLoaded === false) {
       hydrateSessionMessages(activeSessionId, false);
@@ -2670,7 +2690,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
 
   // Debounce localStorage persistence and sync hydrated sessions to ~/.orion/sessions.json
   useEffect(() => {
-    if (isGenerating || sessions.length === 0) return;
+    if (isAnyGenerating || sessions.length === 0) return;
     const timeoutId = setTimeout(async () => {
       persistSessionsLightweight(sessions);
       const hydratedSessions = sessions.filter((s) => s._messagesLoaded !== false);
@@ -2696,7 +2716,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
       }
     }, 600);
     return () => clearTimeout(timeoutId);
-  }, [sessions, activeSessionId, isGenerating]);
+  }, [sessions, activeSessionId, isAnyGenerating]);
 
   // Real-time SSE sync (/api/chat/events) + focus/visibility + 30s fallback poll
   useEffect(() => {
@@ -2729,7 +2749,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
           }
           fetchServerSessions(false, true);
           const currentId = activeSessionIdRef.current;
-          if (currentId && !isGeneratingRef.current) {
+          if (currentId && !runningSessionIdsRef.current.includes(currentId)) {
             hydrateSessionMessages(currentId, true);
           }
         };
@@ -2795,7 +2815,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0];
   const messages = activeSession ? activeSession.messages : [];
-  const activeProjectPath = activeSession?.projectPath || null;
+  const activeProjectPath = activeSession?.projectPath || activeSession?.workspaceRoot || null;
 
   const openSubagentsPane = useCallback(() => {
     if (typeof window !== 'undefined') {
@@ -2808,8 +2828,13 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
 
   const handleOpenFileInPane = useCallback((filePath) => {
     if (!filePath || typeof filePath !== 'string') return;
+    const cleanPath = filePath
+      .trim()
+      .replace(/#L?\d+(?:-L?\d+)?$/i, '')
+      .replace(/:\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/, '');
+    if (!cleanPath) return;
     setIsSideQuestionOpen(true);
-    setRightPaneFileRequest((prev) => ({ file: filePath, nonce: prev.nonce + 1 }));
+    setRightPaneFileRequest((prev) => ({ file: cleanPath, nonce: prev.nonce + 1 }));
   }, []);
 
   const subagentSwarms = useMemo(() => {
@@ -2900,7 +2925,9 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
       openSubagentsPane();
     }
   }, [isGenerating, currentView, messages, subagentSwarms, openSubagentsPane]);
-  const activeProjectName = activeSession?.projectName || null;
+  const activeProjectName =
+    activeSession?.projectName ||
+    (activeProjectPath ? activeProjectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : null);
 
   const handleSelectProject = async (projectPath, projectName) => {
     soundEffects.playClick?.();
@@ -3634,13 +3661,14 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
       }
     }
 
-    if (isGenerating) {
+    const intendedSessionId = retryOpts?.sessionId || activeSessionId;
+    if (runningSessionIdsRef.current.includes(intendedSessionId)) {
       if (!rawUserText && activeAttachments.length === 0 && !effectiveSkill) return;
       setQueuedMessages((prev) => [
         ...prev,
         {
           id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          sessionId: activeSessionId,
+          sessionId: intendedSessionId,
           text: rawUserText,
           attachments: activeAttachments,
           skill: effectiveSkill,
@@ -3650,6 +3678,9 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
       setAttachments([]);
       setActiveSkill(null);
       skipAutoQueueRef.current = false;
+      isUserAtBottomRef.current = true;
+      scrollToBottom(true, true);
+      requestAnimationFrame(() => scrollToBottom(true, true));
       return;
     }
 
@@ -3703,6 +3734,9 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
     }
 
     soundEffects.playSend();
+    isUserAtBottomRef.current = true;
+    scrollToBottom(true, true);
+    requestAnimationFrame(() => scrollToBottom(true, true));
 
     const displayPrompt = promptToSend || (activeAttachments.length > 0 ? 'Tolong analisis dan jelaskan lampiran berikut.' : '');
 
@@ -3773,7 +3807,8 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
     };
 
     // Determine target session ID and safely ensure session exists
-    let targetSessionId = activeSessionId;
+    let targetSessionId = intendedSessionId;
+    const targetSessionObj = (sessionsRef.current || []).find((s) => s.id === targetSessionId) || activeSession;
     let finalSessions = [];
 
     if (reuseAiMessageId) {
@@ -3849,13 +3884,16 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
     setInput('');
     setActiveSkill(null);
     setAttachments([]);
-    setIsGenerating(true);
 
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
+    let currentTargetId = targetSessionId;
+    setRunningSessionIds((prev) => (prev.includes(currentTargetId) ? prev : [...prev, currentTargetId]));
+
+    const existingController = abortControllersBySessionRef.current.get(currentTargetId);
+    if (existingController) {
+      existingController.abort();
     }
     const controller = new AbortController();
-    abortControllerRef.current = controller;
+    abortControllersBySessionRef.current.set(currentTargetId, controller);
 
     let accumulated = '';
     let toolCallsList = [];
@@ -3866,7 +3904,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
     const commitUpdate = (text, toolCalls = null, timeline = null) => {
       setSessions((prev) =>
         prev.map((s) => {
-          if (s.id === targetSessionId) {
+          if (s.id === currentTargetId) {
             return {
               ...s,
               messages: (s.messages || []).map((m) =>
@@ -3888,6 +3926,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
 
     try {
       const endpoint = isAgentMode ? '/api/agent/run' : '/api/chat/stream';
+      const targetWorkspaceRoot = targetSessionObj?.projectPath || activeProjectPath || undefined;
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
@@ -3897,16 +3936,16 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
             : {}),
         },
         body: JSON.stringify({
-          sessionId: activeSession?.id || undefined,
+          sessionId: targetSessionObj?.id || currentTargetId || undefined,
           message: displayPrompt,
           mode: isAgentMode ? 'code' : 'work',
-          history: activeSession ? activeSession.messages : [],
+          history: targetSessionObj ? targetSessionObj.messages : [],
           attachments: activeAttachments,
           model: effectiveModel || modelToUseForMessage,
           reasoningTier: activeReasoningTier,
           customProvider: activeCustomProvider,
           orionApiKey: userOrionApiKey,
-          workspaceRoot: isAgentMode ? (activeProjectPath || undefined) : undefined,
+          workspaceRoot: isAgentMode ? targetWorkspaceRoot : undefined,
         }),
         signal: controller.signal,
       });
@@ -4219,11 +4258,19 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
         throw new Error('Tidak ada respon yang diterima dari server AI.');
       }
 
-      if (promotedCliSession && promotedCliSession.id !== targetSessionId) {
+      if (promotedCliSession && promotedCliSession.id !== currentTargetId) {
+        const prevId = currentTargetId;
         const { id: cliId, cliSessionFile } = promotedCliSession;
+        currentTargetId = cliId;
+        const ctrl = abortControllersBySessionRef.current.get(prevId);
+        if (ctrl) {
+          abortControllersBySessionRef.current.delete(prevId);
+          abortControllersBySessionRef.current.set(cliId, ctrl);
+        }
+        setRunningSessionIds((prev) => prev.map((id) => (id === prevId ? cliId : id)));
         setSessions((prev) =>
           prev.map((s) =>
-            s.id === targetSessionId
+            s.id === prevId
               ? {
                   ...s,
                   id: cliId,
@@ -4233,9 +4280,11 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
               : s
           )
         );
-        setActiveSessionId(cliId);
+        if (activeSessionIdRef.current === prevId) {
+          setActiveSessionId(cliId);
+        }
         setQueuedMessages((prev) =>
-          prev.map((q) => (q.sessionId === targetSessionId ? { ...q, sessionId: cliId } : q))
+          prev.map((q) => (q.sessionId === prevId ? { ...q, sessionId: cliId } : q))
         );
       }
 
@@ -4243,7 +4292,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
       const totalWorkMs = Math.max(100, Date.now() - workStartedAt);
       setSessions((prev) =>
         prev.map((s) =>
-          s.id === (promotedCliSession?.id || targetSessionId)
+          s.id === currentTargetId
             ? {
                 ...s,
                 messages: (s.messages || []).map((m) =>
@@ -4279,7 +4328,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
         );
         setSessions((prev) =>
           prev.map((s) => {
-            if (s.id === targetSessionId) {
+            if (s.id === currentTargetId) {
               return {
                 ...s,
                 messages: (s.messages || []).map((m) =>
@@ -4321,7 +4370,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
 
         setSessions((prev) =>
           prev.map((s) =>
-            s.id === targetSessionId
+            s.id === currentTargetId
               ? {
                   ...s,
                   messages: (s.messages || []).map((m) =>
@@ -4346,6 +4395,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
           handleSendMessage(rawUserText, activeAttachments, effectiveSkill, {
             retryAttempt: nextAttempt,
             reuseAiMessageId: aiMessageId,
+            sessionId: currentTargetId,
           });
         };
 
@@ -4369,7 +4419,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
 
       setSessions((prev) =>
         prev.map((s) => {
-          if (s.id === targetSessionId) {
+          if (s.id === currentTargetId) {
             return {
               ...s,
               messages: (s.messages || []).map((m) =>
@@ -4385,8 +4435,15 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
         cancelAnimationFrame(rafId);
         rafId = null;
       }
-      abortControllerRef.current = null;
-      setIsGenerating(false);
+      if (abortControllersBySessionRef.current.get(currentTargetId) === controller) {
+        abortControllersBySessionRef.current.delete(currentTargetId);
+      }
+      if (abortControllersBySessionRef.current.get(targetSessionId) === controller) {
+        abortControllersBySessionRef.current.delete(targetSessionId);
+      }
+      setRunningSessionIds((prev) =>
+        prev.filter((id) => id !== currentTargetId && id !== targetSessionId)
+      );
 
       // Persist latest sessions state to disk and server
       setSessions((latest) => {
@@ -4394,7 +4451,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
         fetch('/api/chat/sessions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sessions: latest, activeSessionId: targetSessionId }),
+          body: JSON.stringify({ sessions: latest, activeSessionId: activeSessionIdRef.current }),
         }).then(async (r) => {
           if (r.ok) {
             const data = await r.json();
@@ -4406,13 +4463,18 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
     }
   };
 
-  const handleStopGeneration = () => {
+  const handleStopGeneration = (sessionIdOverride = null) => {
+    const stopId = sessionIdOverride || activeSessionId;
+    if (!stopId) return;
     skipAutoQueueRef.current = true;
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
+    const ctrl = abortControllersBySessionRef.current.get(stopId);
+    if (ctrl) {
+      ctrl.abort();
+      abortControllersBySessionRef.current.delete(stopId);
     }
-    setIsGenerating(false);
+    setRunningSessionIds((prev) => prev.filter((id) => id !== stopId));
+    const stopSession = (sessionsRef.current || []).find((s) => s.id === stopId);
+    const stopWorkspaceRoot = stopSession?.projectPath || activeProjectPath || undefined;
     const token = localStorage.getItem('orion_auth_token');
     fetch('/api/agent/stop', {
       method: 'POST',
@@ -4421,8 +4483,8 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({
-        sessionId: activeSessionId,
-        workspaceRoot: activeProjectPath || undefined,
+        sessionId: stopId,
+        workspaceRoot: stopWorkspaceRoot,
       }),
     }).catch(() => {});
   };
@@ -4689,57 +4751,71 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
     const item = queuedMessages.find((q) => q.id === id);
     if (!item) return;
     setQueuedMessages((prev) => prev.filter((q) => q.id !== id));
-    if (isGenerating) {
+    const targetSid = item.sessionId || activeSessionId;
+    if (runningSessionIdsRef.current.includes(targetSid)) {
       forceDispatchNextRef.current = item;
-      handleStopGeneration();
+      handleStopGeneration(targetSid);
     } else {
       skipAutoQueueRef.current = false;
-      handleSendMessage(item.text, item.attachments, item.skill);
+      handleSendMessage(item.text, item.attachments, item.skill, { sessionId: targetSid });
     }
   };
 
-  // Auto-dispatch queued messages sequentially once agent finishes working
+  // Auto-dispatch queued messages sequentially once each session finishes working
   useEffect(() => {
-    if (isGenerating) return;
     const forced = forceDispatchNextRef.current;
     if (forced) {
-      const timer = setTimeout(() => {
-        if (forceDispatchNextRef.current?.id === forced.id) {
-          forceDispatchNextRef.current = null;
-        }
-        skipAutoQueueRef.current = false;
-        handleSendMessage(forced.text, forced.attachments, forced.skill);
-      }, 60);
-      return () => clearTimeout(timer);
+      const forcedSid = forced.sessionId || activeSessionId;
+      if (!runningSessionIds.includes(forcedSid)) {
+        const timer = setTimeout(() => {
+          if (forceDispatchNextRef.current?.id === forced.id) {
+            forceDispatchNextRef.current = null;
+          }
+          skipAutoQueueRef.current = false;
+          handleSendMessage(forced.text, forced.attachments, forced.skill, { sessionId: forcedSid });
+        }, 60);
+        return () => clearTimeout(timer);
+      }
+      return undefined;
     }
     if (skipAutoQueueRef.current) return;
-    const nextItem = queuedMessages.find((q) => q.sessionId === activeSessionId && !q.fromServer);
+    const nextItem = queuedMessages.find(
+      (q) => !q.fromServer && !runningSessionIds.includes(q.sessionId)
+    );
     if (!nextItem) return;
     const timer = setTimeout(() => {
       setQueuedMessages((prev) => prev.filter((q) => q.id !== nextItem.id));
-      handleSendMessage(nextItem.text, nextItem.attachments, nextItem.skill);
+      handleSendMessage(nextItem.text, nextItem.attachments, nextItem.skill, { sessionId: nextItem.sessionId });
     }, 60);
     return () => clearTimeout(timer);
-  }, [isGenerating, queuedMessages, activeSessionId]);
+  }, [runningSessionIds, queuedMessages, activeSessionId]);
 
   // Refresh sessions from CLI when switching back to chat or dashboard while idle
   useEffect(() => {
-    if (!isGenerating && (currentView === 'chat' || currentView === 'dashboard')) {
+    if (currentView === 'chat' || currentView === 'dashboard') {
       fetchServerSessions(false);
     }
-  }, [currentView, isGenerating, fetchServerSessions]);
+  }, [currentView, fetchServerSessions]);
 
-  // Keyboard shortcut: Press Escape to stop generation
+  // Keyboard shortcut: Press Escape in active chat to stop ONLY the active session (never background sessions or Settings)
   useEffect(() => {
     const handleGlobalKeyDown = (e) => {
-      if (e.key === 'Escape' && isGenerating) {
+      if (
+        e.key === 'Escape' &&
+        currentView === 'chat' &&
+        isGenerating &&
+        !isProjectModalOpen &&
+        !isSearchPaletteOpen &&
+        !previewImage &&
+        !isEngineMenuOpen
+      ) {
         e.preventDefault();
-        handleStopGeneration();
+        handleStopGeneration(activeSessionId);
       }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [isGenerating]);
+  }, [currentView, isGenerating, activeSessionId, isProjectModalOpen, isSearchPaletteOpen, previewImage, isEngineMenuOpen]);
 
   const handleCopyMessage = (msgId, text) => {
     navigator.clipboard.writeText(text);
@@ -4818,6 +4894,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
         onOpenProviders={() => setCurrentView('providers')}
         sessions={sessions}
         activeSessionId={activeSessionId}
+        runningSessionIds={runningSessionIds}
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
         onDeleteSession={handleDeleteSession}
@@ -5470,66 +5547,88 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                                 }
                               }
 
-                              const renderTimelineItems = (items) => (
-                                <div className="agent-timeline">
-                                  {items.map((item, tIdx) =>
-                                    item.kind === 'thought' ? (
-                                      <ThoughtBlock
-                                        key={item.id}
-                                        thought={item.thought}
-                                        isStreaming={Boolean(item.isStreaming && isActivelyStreamingMsg)}
-                                        durationMs={item.durationMs}
-                                        startedAt={item.startedAt}
-                                      />
-                                    ) : item.kind === 'text' ? (
-                                      <div key={item.id} className="agent-timeline-text">
-                                        <FormattedMessage
-                                          content={item.text}
-                                          isStreaming={Boolean(isActivelyStreamingMsg && tIdx === items.length - 1)}
+                              const isTodoToolCall = (tc) =>
+                                ['todo', 'todo_write'].includes(String(tc?.tool || '').toLowerCase()) &&
+                                tc?.status !== 'error';
+
+                              const renderTimelineItems = (items) => {
+                                let latestTodoItem = null;
+                                const filteredItems = [];
+                                for (const item of items) {
+                                  if (item?.kind === 'tool' && isTodoToolCall(item.toolCall)) {
+                                    latestTodoItem = item;
+                                  } else {
+                                    filteredItems.push(item);
+                                  }
+                                }
+                                const orderedItems = latestTodoItem ? [...filteredItems, latestTodoItem] : filteredItems;
+
+                                return (
+                                  <div className="agent-timeline">
+                                    {orderedItems.map((item, tIdx) =>
+                                      item.kind === 'thought' ? (
+                                        <ThoughtBlock
+                                          key={item.id}
+                                          thought={item.thought}
+                                          isStreaming={Boolean(item.isStreaming && isActivelyStreamingMsg)}
+                                          durationMs={item.durationMs}
+                                          startedAt={item.startedAt}
                                         />
-                                      </div>
-                                    ) : (
+                                      ) : item.kind === 'text' ? (
+                                        <div key={item.id} className="agent-timeline-text">
+                                          <FormattedMessage
+                                            content={item.text}
+                                            isStreaming={Boolean(isActivelyStreamingMsg && tIdx === orderedItems.length - 1)}
+                                          />
+                                        </div>
+                                      ) : (
+                                        <ToolCallBlock
+                                          key={item.id}
+                                          toolCall={item.toolCall}
+                                          onApprove={handleApproveTool}
+                                          onReject={handleRejectTool}
+                                          onChooseOption={handleChooseOption}
+                                          onOpenSubagents={openSubagentsPane}
+                                          onOpenFile={handleOpenFileInPane}
+                                        />
+                                      )
+                                    )}
+                                  </div>
+                                );
+                              };
+
+                              const renderLegacyTools = () => {
+                                let latestTodoTool = null;
+                                const filteredTools = [];
+                                for (const tc of rawToolCalls) {
+                                  if (isTodoToolCall(tc)) {
+                                    latestTodoTool = tc;
+                                  } else {
+                                    filteredTools.push(tc);
+                                  }
+                                }
+                                const orderedTools = latestTodoTool ? [...filteredTools, latestTodoTool] : filteredTools;
+
+                                return (
+                                  <div className="agent-timeline agent-tool-calls-container">
+                                    {orderedTools.map((tc) => (
                                       <ToolCallBlock
-                                        key={item.id}
-                                        toolCall={item.toolCall}
+                                        key={tc.id}
+                                        toolCall={tc}
                                         onApprove={handleApproveTool}
                                         onReject={handleRejectTool}
                                         onChooseOption={handleChooseOption}
                                         onOpenSubagents={openSubagentsPane}
                                         onOpenFile={handleOpenFileInPane}
                                       />
-                                    )
-                                  )}
-                                </div>
-                              );
-
-                              const renderLegacyTools = () => (
-                                <div className="agent-timeline agent-tool-calls-container">
-                                  {rawToolCalls.map((tc) => (
-                                    <ToolCallBlock
-                                      key={tc.id}
-                                      toolCall={tc}
-                                      onApprove={handleApproveTool}
-                                      onReject={handleRejectTool}
-                                      onChooseOption={handleChooseOption}
-                                      onOpenSubagents={openSubagentsPane}
-                                      onOpenFile={handleOpenFileInPane}
-                                    />
-                                  ))}
-                                </div>
-                              );
+                                    ))}
+                                  </div>
+                                );
+                              };
 
                               const hasLiveTimelineText =
                                 isActivelyStreamingMsg &&
                                 rawTimeline.some((i) => i.kind === 'text' && i.text && i.text.trim());
-                              const hasActiveTimelineStep = rawTimeline.some(
-                                (i) =>
-                                  (i.kind === 'thought' && i.isStreaming) ||
-                                  (i.kind === 'tool' &&
-                                    (i.toolCall?.status === 'running' ||
-                                      i.toolCall?.status === 'waiting_approval' ||
-                                      i.toolCall?.status === 'waiting_choice'))
-                              );
 
                               return (
                                 <>
@@ -5567,14 +5666,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                                     </div>
                                   ) : null}
 
-                                  {finalAnswerContent === '' && !hasLiveTimelineText ? (
-                                    isActivelyStreamingMsg && !hasActiveTimelineStep ? (
-                                      <ThinkingIndicator
-                                        model={msg.model || selectedModel}
-                                        reasoningTier={msg.reasoningTier || reasoningTier}
-                                      />
-                                    ) : null
-                                  ) : (
+                                  {(finalAnswerContent !== '' || hasLiveTimelineText) && (
                                     <>
                                       {!hasLiveTimelineText && finalAnswerContent && (
                                         <FormattedMessage
@@ -5696,21 +5788,13 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                                       </button>
                                     </div>
                                   )}
-                                  {isActivelyStreamingMsg &&
-                                    !(finalAnswerContent === '' && !hasLiveTimelineText && !hasActiveTimelineStep) && (() => {
-                                    const hasRunningThought = Array.isArray(msg.timeline)
-                                      ? msg.timeline.some((it) => it.kind === 'thought' && it.isStreaming)
-                                      : Boolean(msg.isThinking);
-                                    const liveStatusLabel = hasRunningThought ? 'Thinking...' : 'Working...';
-                                    return (
-                                      <div className="ag-live-activity-footer" aria-live="polite">
-                                        <span className="ag-live-activity-dots" aria-hidden="true">
-                                          <span /><span /><span /><span />
-                                        </span>
-                                        <span className="ag-live-activity-label">{liveStatusLabel}</span>
-                                      </div>
-                                    );
-                                  })()}
+                                  {isActivelyStreamingMsg && (
+                                    <ThinkingIndicator
+                                      msg={msg}
+                                      model={msg.model || selectedModel}
+                                      reasoningTier={msg.reasoningTier || reasoningTier}
+                                    />
+                                  )}
                                 </>
                               );
                             })()}

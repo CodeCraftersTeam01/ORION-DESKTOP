@@ -386,15 +386,19 @@ function WorkspaceSidePane({
     [activeTabId, workspaceRoot, stopRunningTerminal]
   );
 
+  const latestWorkspaceRootRef = useRef(workspaceRoot || '');
+
   const fetchTreeDir = useCallback(
     async (dir = '') => {
+      const capturedRoot = latestWorkspaceRootRef.current;
       setTreeLoadingDirs((prev) => ({ ...prev, [dir]: true }));
       try {
         const params = new URLSearchParams();
-        if (workspaceRoot) params.set('root', workspaceRoot);
+        if (capturedRoot) params.set('root', capturedRoot);
         if (dir) params.set('dir', dir);
         const res = await fetch(`/api/workspace/tree?${params.toString()}`);
         const data = await res.json();
+        if (capturedRoot !== latestWorkspaceRootRef.current) return;
         if (res.ok && data.success) {
           if (data.rootName) setWorkspaceRootName(data.rootName);
           setTreeByDir((prev) => ({ ...prev, [dir]: data.entries || [] }));
@@ -402,19 +406,30 @@ function WorkspaceSidePane({
       } catch {
         // keep previous state on transient failure
       } finally {
-        setTreeLoadingDirs((prev) => ({ ...prev, [dir]: false }));
+        if (capturedRoot === latestWorkspaceRootRef.current) {
+          setTreeLoadingDirs((prev) => ({ ...prev, [dir]: false }));
+        }
       }
     },
-    [workspaceRoot]
+    []
   );
 
   // Reset cached directory tree when switching workspace
   useEffect(() => {
+    latestWorkspaceRootRef.current = workspaceRoot || '';
     setTreeByDir({});
+    setTreeLoadingDirs({});
     setExpandedDirs({});
     setExplorerFilePath(null);
     setWorkspaceRootName(workspaceRoot ? getBasename(workspaceRoot) : '');
   }, [workspaceRoot]);
+
+  // Auto-load workspace tree whenever Files tab is visible and root tree isn't loaded yet
+  useEffect(() => {
+    if (isOpen && activeTabId === 'files' && !treeByDir[''] && !treeLoadingDirs['']) {
+      fetchTreeDir('');
+    }
+  }, [isOpen, activeTabId, workspaceRoot, treeByDir, treeLoadingDirs, fetchTreeDir]);
 
   const openFilesSplitTab = useCallback(() => {
     openOrFocusTab({ id: 'files', type: 'files', title: 'Files' });
@@ -473,8 +488,11 @@ function WorkspaceSidePane({
   );
 
   // Sync external tab requests (e.g. /btw sent from main chat -> open Side Question tab)
+  const lastHandledTabNonceRef = useRef(0);
   useEffect(() => {
     if (!requestedTabNonce || !requestedTab) return;
+    if (lastHandledTabNonceRef.current === requestedTabNonce) return;
+    lastHandledTabNonceRef.current = requestedTabNonce;
     if (requestedTab === 'btw') {
       openOrFocusTab({ id: 'btw', type: 'btw', title: 'Side Question' });
     } else if (requestedTab === 'subagents') {
@@ -702,8 +720,11 @@ function WorkspaceSidePane({
   };
 
   // Sync external file open requests (e.g. clicking a filename in ToolCallBlock)
+  const lastHandledFileNonceRef = useRef(0);
   useEffect(() => {
     if (!requestedFileNonce || !requestedFile) return;
+    if (lastHandledFileNonceRef.current === requestedFileNonce) return;
+    lastHandledFileNonceRef.current = requestedFileNonce;
     let relPath = String(requestedFile).trim();
     if (!relPath) return;
     if (workspaceRoot) {
@@ -1794,7 +1815,9 @@ function WorkspaceSidePane({
                               <div className="ag-ws-sub-top">
                                 <span className={`ag-ws-sub-icon ${isRun ? 'is-running' : isDone ? 'is-done' : isErr ? 'is-err' : ''}`}>
                                   {isRun ? (
-                                    <Loader2 size={13} className="spin-icon" />
+                                    <span className="ag-live-activity-dots is-compact" aria-hidden="true">
+                                      <span /><span /><span /><span />
+                                    </span>
                                   ) : isDone ? (
                                     <Check size={13} />
                                   ) : (

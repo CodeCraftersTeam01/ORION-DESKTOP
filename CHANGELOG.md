@@ -1,5 +1,18 @@
 # Changelog
 
+## [v1.0.3] - 2026-12-05
+
+### Fitur Baru
+- **Eksekusi Background Per-Sesi & Proteksi Tutup Jendela**: Agen AI kini tetap berjalan di latar belakang saat berpindah obrolan, membuka Pengaturan, atau menutup jendela aplikasi di macOS (klik ikon Dock untuk membuka kembali), dengan indikator titik 2×2 berdenyut di sidebar kiri pada sesi aktif.
+- **Status Aktivitas Real-Time & Timer Live**: Footer eksekusi kini menampilkan pekerjaan nyata yang sedang dijalankan agen beserta durasi waktu berjalan secara real-time, menggantikan teks placeholder generik.
+- **Built-In Skills Otomatis**: Menyertakan 12 skill bawaan (`graphify`, `superpowers`, `ponytail`, `antislop*`) yang otomatis disiapkan pada instalasi baru ke `~/.orion-cli/agent/skills`.
+- **Sinkronisasi Thinking & Provider ke CLI**: Dukungan thinking/reasoning untuk semua model modern & kustom beserta sinkronisasi otomatis provider dan effort ke `~/.orion-cli/agent/models.yml`.
+
+### Perbaikan
+- **Checklist Tunggal Persisten & Anti-Reset**: Satu kartu daftar tugas live di bagian bawah timeline dengan animasi titik 2×2 pada item `in_progress`, serta aturan anti-reset agar AI langsung memperbaiki hunk `edit` yang gagal tanpa mengulang dari awal.
+- **Akses File Viewer Lintas Workspace & Tab Files Sinkron**: File Viewer dapat membuka file di luar root workspace (`../`, path absolut, `~/...`) dan memotong range baris (`:1-65`), sementara tab `Files` selalu memuat folder project aktif.
+- **Animasi Panel Kanan Smooth**: Transisi buka-tutup panel kanan diperhalus dengan kurva `cubic-bezier(0.22, 1, 0.36, 1)`.
+
 ## [v1.0.2] - 2026-12-04
 
 ### Perbaikan

@@ -49,6 +49,62 @@ function getProviderIcon(templateId) {
   }
 }
 
+function extractModelIdentity(item) {
+  if (!item) return null;
+  if (typeof item === 'string') {
+    const id = item.trim();
+    return id ? { id, name: id } : null;
+  }
+  if (typeof item === 'object') {
+    const rawId =
+      typeof item.id === 'string'
+        ? item.id
+        : typeof item.id?.id === 'string'
+        ? item.id.id
+        : typeof item.name === 'string'
+        ? item.name
+        : typeof item.name?.id === 'string'
+        ? item.name.id
+        : '';
+    const id = rawId.trim();
+    if (!id) return null;
+    const rawName =
+      typeof item.displayName === 'string'
+        ? item.displayName
+        : typeof item.name === 'string'
+        ? item.name
+        : typeof item.name?.name === 'string'
+        ? item.name.name
+        : id;
+    return {
+      id,
+      name: rawName.trim() || id,
+      supportsReasoning:
+        typeof item.supportsReasoning === 'boolean'
+          ? item.supportsReasoning
+          : undefined,
+    };
+  }
+  return null;
+}
+
+function normalizeProviderModels(models) {
+  if (!Array.isArray(models)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const m of models) {
+    const norm = extractModelIdentity(m);
+    if (!norm || seen.has(norm.id)) continue;
+    seen.add(norm.id);
+    out.push({
+      ...(typeof m === 'object' && m !== null ? m : {}),
+      id: norm.id,
+      name: norm.name,
+    });
+  }
+  return out;
+}
+
 function maskApiKey(key) {
   if (!key || !key.trim()) return '(Tidak ada key / Offline)';
   const clean = key.trim();
@@ -420,22 +476,26 @@ export default function ManageProvidersModal({
 
       const data = await res.json();
       if (res.ok && data.success && Array.isArray(data.models)) {
-        const existingModels = currentProvider.models || [];
+        const existingModels = normalizeProviderModels(currentProvider.models);
         const existingIds = new Set(existingModels.map((m) => m.id));
 
         const newModels = [];
-        data.models.forEach((mId) => {
-          if (!existingIds.has(mId)) {
-            newModels.push({
-              id: mId,
-              name: mId,
-              enabled: false,
-              tested: false,
-              supportsReasoning: isReasoningSupported(mId),
-              lastTestStatus: 'untested',
-              lastTestError: null,
-            });
-          }
+        data.models.forEach((rawModel) => {
+          const norm = extractModelIdentity(rawModel);
+          if (!norm || existingIds.has(norm.id)) return;
+          existingIds.add(norm.id);
+          newModels.push({
+            id: norm.id,
+            name: norm.name,
+            enabled: false,
+            tested: false,
+            supportsReasoning:
+              typeof norm.supportsReasoning === 'boolean'
+                ? norm.supportsReasoning
+                : isReasoningSupported(norm.id, norm.name),
+            lastTestStatus: 'untested',
+            lastTestError: null,
+          });
         });
 
         const mergedModels = [...existingModels, ...newModels];
@@ -509,7 +569,7 @@ export default function ManageProvidersModal({
     // If provider requires API key but none is stored, warn immediately
     if (!activeKey && (currentProvider.requiresApiKey || currentProvider.id === 'orion' || currentProvider.templateId === 'orion')) {
       const errMsg = 'API Key belum dimasukkan. Masukkan API Key pada bagian "Koneksi & API Key" di atas sebelum menguji model.';
-      const existingModels = currentProvider.models || [];
+      const existingModels = normalizeProviderModels(currentProvider.models);
       const updatedModels = existingModels.map((m) =>
         m.id === modelItem.id
           ? { ...m, tested: true, lastTestStatus: 'failed', lastTestError: errMsg, enabled: false }
@@ -538,7 +598,7 @@ export default function ManageProvidersModal({
       });
 
       const data = await res.json();
-      const existingModels = currentProvider.models || [];
+      const existingModels = normalizeProviderModels(currentProvider.models);
 
       if (res.ok && data.success) {
         // Model passed verification -> Enable & check automatically!
@@ -592,7 +652,7 @@ export default function ManageProvidersModal({
       return;
     }
 
-    const existingModels = currentProvider.models || [];
+    const existingModels = normalizeProviderModels(currentProvider.models);
     const updatedModels = existingModels.map((m) =>
       m.id === modelItem.id ? { ...m, enabled: !m.enabled } : m
     );
@@ -601,7 +661,7 @@ export default function ManageProvidersModal({
 
   const handleDeleteModel = (modelId) => {
     if (!currentProvider) return;
-    const existingModels = currentProvider.models || [];
+    const existingModels = normalizeProviderModels(currentProvider.models);
     const updatedModels = existingModels.filter((m) => m.id !== modelId);
     onSaveProvider({ ...currentProvider, models: updatedModels });
   };
@@ -1319,14 +1379,17 @@ export default function ManageProvidersModal({
                     </div>
                   ) : (
                     <div className="provider-models-stack">
-                      {currentProvider.models.map((m) => {
+                      {currentProvider.models.map((rawModel, modelIdx) => {
+                        const norm = extractModelIdentity(rawModel);
+                        if (!norm) return null;
+                        const m = { ...rawModel, id: norm.id, name: norm.name };
                         const isTesting = Boolean(testingModelMap[m.id]);
                         const isVerified = m.tested && m.lastTestStatus === 'success';
                         const isFailed = m.tested && m.lastTestStatus === 'failed';
 
                         return (
                           <div
-                            key={m.id}
+                            key={`${m.id}-${modelIdx}`}
                             className={`provider-model-row ${m.enabled ? 'is-enabled' : ''} ${isFailed ? 'is-test-failed' : ''}`}
                           >
                             <div className="provider-model-left">

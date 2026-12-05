@@ -240,9 +240,33 @@ function ToolCallBlock({
   };
 
   const isFileTool = ['read', 'read_file', 'edit', 'edit_file', 'write', 'write_file', 'delete_file', 'ls', 'list_dir'].includes(toolName);
-  const fullPath = args.path || args.file_path || result?.path || '';
+  const patchPathFallback = (() => {
+    const raw = args.patch || args.diff || args.input || result?.content || result?.error || '';
+    if (typeof raw !== 'string' || !raw) return '';
+    const m = raw.match(/\[([^\s#\]]+)(?:#[^\]]+)?\]/);
+    return m ? m[1] : '';
+  })();
+  const fullPath = args.path || args.file_path || result?.path || patchPathFallback || '';
   const todoItems = useMemo(() => {
     if (toolName !== 'todo' && toolName !== 'todo_write') return [];
+    const normalizeTodoItems = (rawList) =>
+      rawList
+        .map((it) => {
+          let label = String(it?.label || '').trim();
+          let state = String(it?.state || 'pending').toLowerCase();
+          if (/\s*\(in[\s_-]?progress\)\s*$/i.test(label)) {
+            state = 'in_progress';
+            label = label.replace(/\s*\(in[\s_-]?progress\)\s*$/i, '').trim();
+          } else if (/\s*\((?:done|completed)\)\s*$/i.test(label)) {
+            state = 'completed';
+            label = label.replace(/\s*\((?:done|completed)\)\s*$/i, '').trim();
+          } else if (/\s*\(pending\)\s*$/i.test(label)) {
+            label = label.replace(/\s*\(pending\)\s*$/i, '').trim();
+          }
+          return { label, state };
+        })
+        .filter((it) => it.label);
+
     const list = [];
     const resultPhases = Array.isArray(result?.details?.phases)
       ? result.details.phases
@@ -257,7 +281,7 @@ function ToolCallBlock({
           if (label) list.push({ label, state: t?.status || 'pending' });
         }
       }
-      if (list.length > 0) return list;
+      if (list.length > 0) return normalizeTodoItems(list);
     }
 
     const rawText = typeof result?.content === 'string' ? result.content : typeof result?.stdout === 'string' ? result.stdout : '';
@@ -275,7 +299,7 @@ function ToolCallBlock({
           list.push({ label: m[2].trim(), state });
         }
       }
-      if (list.length > 0) return list;
+      if (list.length > 0) return normalizeTodoItems(list);
     }
 
     if (Array.isArray(args.items)) {
@@ -315,7 +339,7 @@ function ToolCallBlock({
         state: op === 'done' || op === 'complete' ? 'completed' : op === 'start' ? 'in_progress' : 'pending',
       });
     }
-    return list.filter((it) => it.label);
+    return normalizeTodoItems(list);
   }, [toolName, args, result]);
 
   const displayTarget = (() => {
@@ -437,7 +461,11 @@ function ToolCallBlock({
             title="Buka panel Subagents di sidebar kanan"
           >
             <span className={`ag-swarm-inline-status ${isRunning ? 'is-running' : status === 'error' ? 'is-err' : 'is-done'}`}>
-              {isRunning ? <Loader2 size={13} className="spin-icon" /> : status === 'error' ? <XCircle size={13} /> : <CheckCircle2 size={13} />}
+              {isRunning ? (
+                <span className="ag-live-activity-dots is-compact" aria-hidden="true">
+                  <span /><span /><span /><span />
+                </span>
+              ) : status === 'error' ? <XCircle size={13} /> : <CheckCircle2 size={13} />}
             </span>
             <span className="ag-swarm-inline-title">Subagents</span>
             <span className="ag-swarm-inline-meta">{summaryLabel}</span>
@@ -564,7 +592,9 @@ function ToolCallBlock({
         )}
 
         {status === 'running' && (
-          <Loader2 size={12} className="ag-tool-spinner is-spinning" />
+          <span className="ag-live-activity-dots is-compact" aria-hidden="true">
+            <span /><span /><span /><span />
+          </span>
         )}
         {status === 'waiting_approval' && (
           <span className="ag-tool-inline-pill pill-warn">

@@ -278,7 +278,7 @@ async fn api_dispatch(
             Ok(state.workspace.git_commit(root.as_deref(), &message).await)
         }
         ("POST", "/api/workspace/terminal") => {
-            let root = str_from_query_or_body(&query, &body_val, &["root", "workspaceRoot", "cwd"]);
+            let root = str_from_query_or_body(&query, &body_val, &["cwd", "root", "workspaceRoot"]);
             let command = str_from_body(&body_val, &["command", "cmd"]).unwrap_or_default();
             Ok(state.workspace.run_terminal_oneshot(root.as_deref(), &command).await)
         }
@@ -393,7 +393,7 @@ async fn api_stream_start(
             Ok(json!({ "success": true }))
         }
         "/api/workspace/terminal/stream" => {
-            let root = str_from_body(&body, &["root", "workspaceRoot", "workspace_root", "cwd"]);
+            let root = str_from_body(&body, &["cwd", "root", "workspaceRoot", "workspace_root"]);
             let command = str_from_body(&body, &["command", "cmd"]).unwrap_or_default();
             state
                 .workspace
@@ -432,6 +432,9 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(AppState::new())
         .setup(|app| {
+            if let Some(state) = app.try_state::<AppState>() {
+                state.config.seed_builtin_skills(app.path().resource_dir().ok());
+            }
             sessions::start_session_watcher(app.handle().clone());
             Ok(())
         })
@@ -443,8 +446,31 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Orion Desktop");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::CloseRequested { api, .. },
+            ..
+        } => {
+            api.prevent_close();
+            if let Some(win) = app_handle.get_webview_window(&label) {
+                let _ = win.hide();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } => {
+            if !has_visible_windows {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+        }
+        RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.workspace.shutdown_all();
                 tauri::async_runtime::block_on(async {
@@ -456,5 +482,6 @@ pub fn run() {
                 });
             }
         }
+        _ => {}
     });
 }

@@ -68,6 +68,7 @@ export default function Sidebar({
   onOpenProviders,
   sessions,
   activeSessionId,
+  runningSessionIds = [],
   hasUpdate = false,
   onSelectSession,
   onNewSession,
@@ -219,10 +220,11 @@ export default function Sidebar({
 
   const renderSessionRow = (session, nested = false) => {
     const age = formatCompactAge(session.updatedAt || session.createdAt);
+    const isRunning = runningSessionIds.includes(session.id);
     return (
       <div
         key={session.id}
-        className={`ag-session-row ${nested ? 'is-nested' : ''} ${session.id === activeSessionId ? 'active' : ''}`}
+        className={`ag-session-row ${nested ? 'is-nested' : ''} ${session.id === activeSessionId ? 'active' : ''} ${isRunning ? 'is-running' : ''}`}
         onClick={() => {
           onSelectSession(session.id);
           onNavigate?.('chat');
@@ -233,8 +235,21 @@ export default function Sidebar({
         <span className="ag-session-title" title={session.title}>
           {session.title || 'Percakapan Tanpa Judul'}
         </span>
-        {age && <span className="ag-session-age">{age}</span>}
-        {sessions.length > 1 && (
+        {isRunning ? (
+          <span
+            className="ag-live-activity-dots is-compact ag-session-running-dots"
+            title="Berjalan di latar belakang"
+            aria-label="Berjalan di latar belakang"
+          >
+            <span />
+            <span />
+            <span />
+            <span />
+          </span>
+        ) : (
+          age && <span className="ag-session-age">{age}</span>
+        )}
+        {!isRunning && sessions.length > 1 && (
           <button
             type="button"
             className="session-delete-btn"

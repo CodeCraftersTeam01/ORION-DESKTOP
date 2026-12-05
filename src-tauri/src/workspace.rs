@@ -18,8 +18,8 @@ use walkdir::WalkDir;
 const MAX_FILE_READ_BYTES: usize = 512 * 1024;
 const MAX_ONESHOT_OUT_BYTES: usize = 256 * 1024;
 const MAX_WALK_FILES: usize = 3000;
-const TERMINAL_STREAM_TIMEOUT_SECS: u64 = 120;
-const TERMINAL_ONESHOT_TIMEOUT_SECS: u64 = 30;
+const TERMINAL_STREAM_TIMEOUT_SECS: u64 = 3600;
+const TERMINAL_ONESHOT_TIMEOUT_SECS: u64 = 60;
 const GIT_TIMEOUT_SECS: u64 = 15;
 const MAX_UNTRACKED_DIFF_BYTES: u64 = 64 * 1024;
 const MAX_DIFF_CHARS_PER_FILE: usize = 120_000;
@@ -575,7 +575,7 @@ impl WorkspaceManager {
     }
 
     pub fn read_file(&self, root: Option<&str>, file: &str) -> Value {
-        let rel = file.trim();
+        let rel = strip_file_line_range(file.trim());
         if rel.is_empty() {
             return json!({
                 "success": false,
@@ -594,41 +594,34 @@ impl WorkspaceManager {
                 }
             }
         } else {
-            let Some(root_path) = self.resolve_workspace_root(root) else {
-                return json!({
-                    "success": false,
-                    "message": "Workspace tidak ditemukan.",
-                });
-            };
-            let canon_root = match fs::canonicalize(&root_path) {
-                Ok(p) => p,
-                Err(_) => {
+            let candidate = if rel == "~" {
+                home_dir()
+            } else if let Some(rest) = rel.strip_prefix("~/") {
+                home_dir().join(rest)
+            } else if Path::new(rel).is_absolute() {
+                PathBuf::from(rel)
+            } else {
+                let Some(root_path) = self.resolve_workspace_root(root) else {
                     return json!({
                         "success": false,
                         "message": "Workspace tidak ditemukan.",
                     });
-                }
+                };
+                let canon_root = match fs::canonicalize(&root_path) {
+                    Ok(p) => p,
+                    Err(_) => {
+                        return json!({
+                            "success": false,
+                            "message": "Workspace tidak ditemukan.",
+                        });
+                    }
+                };
+                canon_root.join(rel)
             };
 
-            let candidate = canon_root.join(rel);
             match fs::canonicalize(&candidate) {
-                Ok(canon_target) => {
-                    if !canon_target.starts_with(&canon_root) {
-                        return json!({
-                            "success": false,
-                            "message": "Akses di luar workspace ditolak.",
-                        });
-                    }
-                    canon_target
-                }
+                Ok(canon_target) => canon_target,
                 Err(_) => {
-                    let lexical = normalize_path(&candidate);
-                    if !lexical.starts_with(&canon_root) {
-                        return json!({
-                            "success": false,
-                            "message": "Akses di luar workspace ditolak.",
-                        });
-                    }
                     return json!({
                         "success": false,
                         "message": "File tidak ditemukan.",
@@ -1042,8 +1035,24 @@ impl WorkspaceManager {
         })
     }
 
+    fn resolve_terminal_cwd(&self, cwd: Option<&str>) -> Option<PathBuf> {
+        if let Some(raw) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            let expanded = if raw == "~" {
+                home_dir()
+            } else if let Some(rest) = raw.strip_prefix("~/") {
+                home_dir().join(rest)
+            } else {
+                PathBuf::from(raw)
+            };
+            if expanded.is_dir() {
+                return Some(fs::canonicalize(&expanded).unwrap_or(expanded));
+            }
+        }
+        self.resolve_workspace_root(cwd)
+    }
+
     pub async fn run_terminal_oneshot(&self, root: Option<&str>, command: &str) -> Value {
-        let Some(root_path) = self.resolve_workspace_root(root) else {
+        let Some(root_path) = self.resolve_terminal_cwd(root) else {
             return json!({
                 "success": false,
                 "message": "Workspace tidak ditemukan.",
@@ -1063,8 +1072,11 @@ impl WorkspaceManager {
             });
         }
 
+        let pwd_file = make_pwd_capture_file("oneshot");
+        let wrapped_cmd = wrap_command_with_pwd_capture(cmd_str, &pwd_file);
+
         let started = Instant::now();
-        let mut cmd = build_shell_command(cmd_str, &root_path);
+        let mut cmd = build_shell_command(&wrapped_cmd, &root_path);
         cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -1072,6 +1084,7 @@ impl WorkspaceManager {
         let child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
+                let _ = fs::remove_file(&pwd_file);
                 return json!({
                     "success": false,
                     "message": err.to_string(),
@@ -1085,6 +1098,7 @@ impl WorkspaceManager {
         )
         .await;
 
+        let final_cwd = read_and_remove_pwd_capture(&pwd_file).unwrap_or(root_str);
         let duration_ms = started.elapsed().as_millis() as u64;
 
         match result {
@@ -1103,7 +1117,7 @@ impl WorkspaceManager {
                     "stdout": stdout.trim_end_matches('\n'),
                     "stderr": stderr.trim_end_matches('\n'),
                     "exitCode": exit_code,
-                    "cwd": root_str,
+                    "cwd": final_cwd,
                     "durationMs": duration_ms,
                 })
             }
@@ -1115,7 +1129,7 @@ impl WorkspaceManager {
                 "success": false,
                 "message": format!("Perintah timeout setelah {} detik.", TERMINAL_ONESHOT_TIMEOUT_SECS),
                 "exitCode": 124,
-                "cwd": root_str,
+                "cwd": final_cwd,
                 "durationMs": duration_ms,
             }),
         }
@@ -1129,11 +1143,14 @@ impl WorkspaceManager {
         command: &str,
     ) -> Result<(), String> {
         let root_path = self
-            .resolve_workspace_root(root)
+            .resolve_terminal_cwd(root)
             .ok_or_else(|| "Workspace tidak ditemukan.".to_string())?;
         let root_str = root_path.to_string_lossy().into_owned();
         let event_name = format!("orion:stream:{}", stream_id);
         let trimmed_cmd = command.trim().to_string();
+        let prompt_user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_default();
 
         let _ = app.emit(
             &event_name,
@@ -1141,6 +1158,7 @@ impl WorkspaceManager {
                 "type": "start",
                 "runId": stream_id,
                 "cwd": root_str,
+                "promptUser": prompt_user,
                 "command": trimmed_cmd,
             }),
         );
@@ -1159,7 +1177,10 @@ impl WorkspaceManager {
             return Ok(());
         }
 
-        let mut cmd = build_shell_command(&trimmed_cmd, &root_path);
+        let pwd_file = make_pwd_capture_file(&stream_id);
+        let wrapped_cmd = wrap_command_with_pwd_capture(&trimmed_cmd, &pwd_file);
+
+        let mut cmd = build_shell_command(&wrapped_cmd, &root_path);
         cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -1167,6 +1188,7 @@ impl WorkspaceManager {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
+                let _ = fs::remove_file(&pwd_file);
                 let msg = err.to_string();
                 let _ = app.emit(&event_name, json!({ "type": "stderr", "chunk": msg }));
                 let _ = app.emit(
@@ -1287,6 +1309,7 @@ impl WorkspaceManager {
                 map.remove(&run_id_clone);
             }
 
+            let final_cwd = read_and_remove_pwd_capture(&pwd_file).unwrap_or(root_str);
             let duration_ms = started.elapsed().as_millis() as u64;
             let _ = app.emit(
                 &event_name,
@@ -1294,7 +1317,7 @@ impl WorkspaceManager {
                     "type": "done",
                     "exitCode": exit_code,
                     "durationMs": duration_ms,
-                    "cwd": root_str,
+                    "cwd": final_cwd,
                 }),
             );
             let _ = app.emit(&event_name, json!({ "type": "__sse_close__" }));
@@ -1645,6 +1668,7 @@ fn run_git_sync(cwd: &Path, args: &[&str]) -> GitOutput {
     let mut cmd = std::process::Command::new("git");
     cmd.args(args)
         .current_dir(cwd)
+        .env("PATH", enriched_path_env())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -1673,6 +1697,7 @@ async fn run_git(cwd: &Path, args: &[&str]) -> GitOutput {
     let mut cmd = Command::new("git");
     cmd.args(args)
         .current_dir(cwd)
+        .env("PATH", enriched_path_env())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -1821,6 +1846,136 @@ fn build_untracked_diff(root: &Path, rel_path: &str) -> Option<(String, usize)> 
     Some((diff, count))
 }
 
+/// Build an enriched PATH so macOS/Linux GUI launches include Homebrew, Bun, Node, Herd, Cargo, etc.
+pub fn enriched_path_env() -> &'static str {
+    static ENRICHED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ENRICHED.get_or_init(|| {
+        let mut dirs_list: Vec<PathBuf> = Vec::new();
+        let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+
+        let mut push_dir = |p: PathBuf| {
+            if !p.as_os_str().is_empty() && p.is_dir() && seen.insert(p.clone()) {
+                dirs_list.push(p);
+            }
+        };
+
+        #[cfg(not(windows))]
+        {
+            if let Some(home) = dirs::home_dir() {
+                push_dir(home.join(".bun").join("bin"));
+                push_dir(home.join("Library").join("Application Support").join("Herd").join("bin"));
+                push_dir(home.join(".volta").join("bin"));
+                push_dir(home.join(".fnm").join("current").join("bin"));
+                push_dir(home.join(".asdf").join("shims"));
+                push_dir(home.join(".mise").join("shims"));
+                push_dir(home.join(".local").join("share").join("mise").join("shims"));
+                push_dir(home.join("Library").join("pnpm"));
+                push_dir(home.join(".local").join("share").join("pnpm"));
+                push_dir(home.join(".npm-global").join("bin"));
+                push_dir(home.join(".cargo").join("bin"));
+                push_dir(home.join(".local").join("bin"));
+
+                // Include latest NVM node bin if installed
+                let nvm_versions = home.join(".nvm").join("versions").join("node");
+                if let Ok(entries) = fs::read_dir(&nvm_versions) {
+                    let mut versions: Vec<PathBuf> = entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.join("bin").is_dir())
+                        .collect();
+                    versions.sort();
+                    if let Some(latest) = versions.pop() {
+                        push_dir(latest.join("bin"));
+                    }
+                }
+            }
+
+            for sys_dir in [
+                "/opt/homebrew/bin",
+                "/opt/homebrew/sbin",
+                "/usr/local/bin",
+                "/usr/local/sbin",
+            ] {
+                push_dir(PathBuf::from(sys_dir));
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            if let Some(home) = dirs::home_dir() {
+                push_dir(home.join(".bun").join("bin"));
+                push_dir(home.join(".cargo").join("bin"));
+            }
+        }
+
+        if let Some(existing) = std::env::var_os("PATH") {
+            for p in std::env::split_paths(&existing) {
+                if !p.as_os_str().is_empty() && seen.insert(p.clone()) {
+                    dirs_list.push(p);
+                }
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            for fallback in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+                let p = PathBuf::from(fallback);
+                if seen.insert(p.clone()) {
+                    dirs_list.push(p);
+                }
+            }
+        }
+
+        std::env::join_paths(&dirs_list)
+            .map(|os| os.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| std::env::var("PATH").unwrap_or_default())
+    })
+}
+
+fn make_pwd_capture_file(tag: &str) -> PathBuf {
+    let safe_tag: String = tag
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(24)
+        .collect();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("orion-term-pwd-{}-{}.txt", safe_tag, nanos))
+}
+
+fn wrap_command_with_pwd_capture(command: &str, pwd_file: &Path) -> String {
+    #[cfg(not(windows))]
+    {
+        let escaped = pwd_file.to_string_lossy().replace('\'', "'\\''");
+        format!(
+            "{}\n__orion_ec=$?\npwd -P > '{}' 2>/dev/null || pwd > '{}' 2>/dev/null\nexit $__orion_ec",
+            command, escaped, escaped
+        )
+    }
+
+    #[cfg(windows)]
+    {
+        let escaped = pwd_file.to_string_lossy().replace('\'', "''");
+        format!(
+            "{}; $__ec = if ($null -eq $LASTEXITCODE) {{ 0 }} else {{ $LASTEXITCODE }}; (Get-Location).Path | Set-Content -NoNewline -Path '{}'; exit $__ec",
+            command, escaped
+        )
+    }
+}
+
+fn read_and_remove_pwd_capture(pwd_file: &Path) -> Option<String> {
+    let raw = fs::read_to_string(pwd_file).ok();
+    let _ = fs::remove_file(pwd_file);
+    let trimmed = raw?.trim().to_string();
+    if !trimmed.is_empty() && Path::new(&trimmed).is_dir() {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
 fn build_shell_command(command: &str, cwd: &Path) -> Command {
     #[cfg(target_os = "macos")]
     let mut cmd = {
@@ -1846,9 +2001,65 @@ fn build_shell_command(command: &str, cwd: &Path) -> Command {
     };
 
     cmd.current_dir(cwd)
+        .env("PATH", enriched_path_env())
         .env("TERM", "dumb")
         .env("FORCE_COLOR", "0");
     cmd
+}
+
+fn is_line_range_token(part: &str) -> bool {
+    if part.is_empty() {
+        return false;
+    }
+    let mut parts = part.splitn(2, '-');
+    let start = parts.next().unwrap_or("");
+    if start.is_empty() || !start.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    if let Some(end) = parts.next() {
+        !end.is_empty() && end.chars().all(|c| c.is_ascii_digit())
+    } else {
+        true
+    }
+}
+
+fn strip_file_line_range(raw: &str) -> &str {
+    let without_hash = if let Some((prefix, frag)) = raw.rsplit_once('#') {
+        let frag_no_l = frag.strip_prefix(['L', 'l']).unwrap_or(frag);
+        let mut parts = frag_no_l.splitn(2, '-');
+        let start = parts.next().unwrap_or("");
+        let valid_hash = !prefix.is_empty()
+            && !start.is_empty()
+            && start.chars().all(|c| c.is_ascii_digit())
+            && match parts.next() {
+                Some(end) => {
+                    let end_no_l = end.strip_prefix(['L', 'l']).unwrap_or(end);
+                    !end_no_l.is_empty() && end_no_l.chars().all(|c| c.is_ascii_digit())
+                }
+                None => true,
+            };
+        if valid_hash {
+            prefix
+        } else {
+            raw
+        }
+    } else {
+        raw
+    };
+
+    if let Some((prefix, tail)) = without_hash.rsplit_once(':') {
+        let is_drive_letter =
+            prefix.len() == 1 && prefix.as_bytes()[0].is_ascii_alphabetic();
+        if !prefix.is_empty()
+            && !is_drive_letter
+            && !tail.is_empty()
+            && tail.split(',').all(is_line_range_token)
+        {
+            return prefix;
+        }
+    }
+
+    without_hash
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -1856,4 +2067,64 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
         return s.to_string();
     }
     s.chars().take(max_chars).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{strip_file_line_range, WorkspaceManager};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn strip_file_line_range_handles_colon_and_hash_suffixes() {
+        assert_eq!(
+            strip_file_line_range("../orion-studio/src/StudioApp.jsx:1-65"),
+            "../orion-studio/src/StudioApp.jsx"
+        );
+        assert_eq!(
+            strip_file_line_range("index.js:1-45,380-404"),
+            "index.js"
+        );
+        assert_eq!(
+            strip_file_line_range("/tmp/notes.md#L10-L20"),
+            "/tmp/notes.md"
+        );
+        assert_eq!(
+            strip_file_line_range("src/App.jsx"),
+            "src/App.jsx"
+        );
+    }
+
+    #[test]
+    fn read_file_allows_outside_workspace_paths_and_line_ranges() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("orion-ws-test-{nanos}"));
+        let ws = base.join("ws");
+        let sibling = base.join("orion-studio");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        let sibling_file = sibling.join("StudioApp.jsx");
+        fs::write(&sibling_file, "export default function StudioApp() {}\n").unwrap();
+
+        let mgr = WorkspaceManager::new();
+        let root_str = ws.to_string_lossy().to_string();
+
+        let rel_res = mgr.read_file(Some(&root_str), "../orion-studio/StudioApp.jsx");
+        assert_eq!(rel_res["success"], true);
+        assert!(rel_res["content"]
+            .as_str()
+            .unwrap()
+            .contains("StudioApp"));
+
+        let ranged_res = mgr.read_file(Some(&root_str), "../orion-studio/StudioApp.jsx:1-65");
+        assert_eq!(ranged_res["success"], true);
+
+        let abs_res = mgr.read_file(None, sibling_file.to_str().unwrap());
+        assert_eq!(abs_res["success"], true);
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

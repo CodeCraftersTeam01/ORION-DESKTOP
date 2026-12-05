@@ -96,7 +96,7 @@ export function getModelReasoningProfile(modelId = '', modelName = '', customMet
         };
       }
     }
-    if (customMeta.supportsReasoning === false) {
+    if (customMeta.supportsReasoning === false || customMeta.reasoning === false) {
       return { supported: false, tiers: [], defaultTier: null, maxTier: null };
     }
   } else if (customMeta === false) {
@@ -108,48 +108,22 @@ export function getModelReasoningProfile(modelId = '', modelName = '', customMet
     cleanId = cleanId.split('::')[1];
   }
   const lowerId = cleanId.toLowerCase().trim();
-  const target = `${lowerId} ${String(modelName || '').toLowerCase()}`.trim();
+  const bareId = lowerId.includes('/') ? lowerId.split('/').pop() : lowerId;
 
-  // Explicit non-reasoning fast/lite models
+  // Explicit non-reasoning legacy/utility models
   if (
-    lowerId === 'agnes' ||
-    lowerId === 'agnes-2.5-flash' ||
-    lowerId === 'agnes-3.0-flash' ||
-    lowerId === 'nemotron-3' ||
-    lowerId.includes('flash-lite') ||
-    /^(gpt-4o|gpt-4-turbo|gpt-3\.5|llama-3\.[0123]|gemma-[23])/.test(lowerId)
+    bareId === 'agnes' ||
+    bareId === 'agnes-2.5-flash' ||
+    bareId === 'agnes-3.0-flash' ||
+    bareId.includes('flash-lite') ||
+    /^(gpt-4o|gpt-4-turbo|gpt-3\.5|llama-3\.[0123]|gemma-[23])/.test(bareId) ||
+    /(?:embed|embedding|whisper|tts|moderation)/.test(bareId)
   ) {
     return { supported: false, tiers: [], defaultTier: null, maxTier: null };
   }
 
-  // Ultra-capable flagship reasoning models (Low / Medium / High / Ultra)
-  const isUltraCapable =
-    lowerId === 'orion' ||
-    lowerId === 'orion-agent' ||
-    lowerId === 'orion-ultra' ||
-    lowerId === 'orion-pro' ||
-    /claude-(?:4|opus|sonnet-4|3[.-]7)/.test(target) ||
-    /gemini-(?:2\.5-pro|3(?:\.\d)?-pro|4)/.test(target) ||
-    /\b(?:gpt-5|o3(?!-mini)|o4|grok-[34])\b/.test(target) ||
-    /deepseek-(?:r1-0528|v3\.2)|qwen3-235b|ultra|max/.test(target);
-
-  const isStandardReasoning =
-    lowerId === 'orion-auto' ||
-    lowerId === 'agnes-2.5-pro' ||
-    /gemma-4/.test(target) ||
-    /gemini-(?:2\.5-flash|3(?:\.\d)?-flash)/.test(target) ||
-    /deepseek-(?:r1|reasoner|v3\.1|v4)/.test(target) ||
-    /(^|[-_/:])r1([-:_]|$)/.test(target) ||
-    /\b(?:o1|o3-mini|qwq|qwen3|marco-o1)\b/.test(target) ||
-    /(?:thinking|reasoning|reasoner)/.test(target) ||
-    customMeta === true ||
-    (customMeta && (customMeta.supportsReasoning === true || customMeta.reasoning === true));
-
-  if (isUltraCapable || isStandardReasoning) {
-    return { supported: true, tiers: REASONING_TIERS, defaultTier: 'medium', maxTier: 'max' };
-  }
-
-  return { supported: false, tiers: [], defaultTier: null, maxTier: null };
+  // All modern, reasoning, router, combo, and custom OpenAI-compatible models support thinking/effort tiers in Desktop just like CLI
+  return { supported: true, tiers: REASONING_TIERS, defaultTier: 'medium', maxTier: 'max' };
 }
 
 export function isReasoningSupported(modelId = '', modelName = '', customFlag = undefined) {
