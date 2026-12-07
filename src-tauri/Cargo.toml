@@ -1,6 +1,6 @@
 [package]
 name = "orion-desktop"
-version = "1.0.3"
+version = "1.0.4"
 description = "Orion AI Desktop — Lightweight Native Rust Desktop Client for Orion Engine"
 authors = ["Orion AI"]
 edition = "2021"
