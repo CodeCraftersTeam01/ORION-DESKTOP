@@ -36,6 +36,8 @@ jobs:
             args: ''
 
     runs-on: ${{ matrix.platform }}
+    env:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
 
     steps:
       - name: Checkout repository
@@ -108,7 +110,7 @@ jobs:
 
       - name: Upload Unsigned Windows Installers for SignPath
         id: upload-unsigned-win
-        if: matrix.platform == 'windows-latest' && secrets.SIGNPATH_API_TOKEN != ''
+        if: matrix.platform == 'windows-latest' && env.SIGNPATH_API_TOKEN != ''
         uses: actions/upload-artifact@v4
         with:
           name: unsigned-windows-installers
@@ -117,7 +119,7 @@ jobs:
             src-tauri/target/release/bundle/msi/*.msi
 
       - name: Sign Windows Installers via SignPath
-        if: matrix.platform == 'windows-latest' && secrets.SIGNPATH_API_TOKEN != ''
+        if: matrix.platform == 'windows-latest' && env.SIGNPATH_API_TOKEN != ''
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -129,7 +131,7 @@ jobs:
           output-artifact-directory: ${{ github.workspace }}/signed-windows
 
       - name: Upload Signed Windows Installers to Release
-        if: matrix.platform == 'windows-latest' && secrets.SIGNPATH_API_TOKEN != ''
+        if: matrix.platform == 'windows-latest' && env.SIGNPATH_API_TOKEN != ''
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
