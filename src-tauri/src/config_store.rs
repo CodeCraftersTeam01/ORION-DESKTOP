@@ -705,7 +705,7 @@ impl ConfigStore {
                 .unwrap_or("openai-completions");
 
             let models_arr = prov.get("models").and_then(Value::as_array);
-            let mut model_entries: Vec<(String, bool)> = Vec::new();
+            let mut model_entries: Vec<(String, bool, bool)> = Vec::new();
             let mut seen_models: HashSet<String> = HashSet::new();
             if let Some(arr) = models_arr {
                 // Include enabled models; if none are enabled yet, include all registered models so CLI can see them immediately
@@ -744,7 +744,12 @@ impl ConfigStore {
                         .or_else(|| m.get("reasoning"))
                         .and_then(Value::as_bool)
                         .unwrap_or(!is_legacy_non_reasoning);
-                    model_entries.push((mid.to_string(), reasoning));
+                    let supports_vision = m
+                        .get("supportsVision")
+                        .or_else(|| m.get("vision"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    model_entries.push((mid.to_string(), reasoning, supports_vision));
                 }
             }
             if model_entries.is_empty() {
@@ -766,8 +771,11 @@ impl ConfigStore {
             block.push_str(&format!("    api: \"{}\"\n", yaml_escape(api_type)));
             block.push_str("    authHeader: true\n");
             block.push_str("    models:\n");
-            for (mid, reasoning) in model_entries {
+            for (mid, reasoning, supports_vision) in model_entries {
                 block.push_str(&format!("      - id: \"{}\"\n", yaml_escape(&mid)));
+                if supports_vision {
+                    block.push_str("        input: [\"text\", \"image\"]\n");
+                }
                 if reasoning {
                     block.push_str("        reasoning: true\n");
                     block.push_str("        thinking:\n");
