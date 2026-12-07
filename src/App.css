@@ -21458,3 +21458,231 @@ svg[aria-roledescription="error"] {
   45%  { opacity: 1; transform: scaleY(1.12); }
   100% { opacity: 1; transform: scaleY(1); }
 }
+
+
+/* ==========================================================================
+   Engine Setup Card (Matte Monochrome, Non-AI-Slop)
+   ========================================================================== */
+.engine-setup-card {
+  width: 100%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 1rem 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  text-align: left;
+}
+
+.engine-setup-card.is-compact {
+  max-width: 520px;
+  margin: 1rem auto 0;
+}
+
+.engine-setup-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.engine-setup-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.engine-setup-subtitle {
+  font-size: 0.77rem;
+  color: var(--text-muted);
+  margin-top: 0.2rem;
+  line-height: 1.4;
+}
+
+.engine-setup-platform {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  background: var(--bg-app);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 0.18rem 0.45rem;
+}
+
+.engine-setup-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.65rem 0.75rem;
+  background: var(--bg-app);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+
+.engine-setup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.78rem;
+}
+
+.engine-setup-row-left {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.engine-setup-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-subtle);
+}
+
+.engine-setup-dot.is-ready {
+  background: var(--text-primary);
+  border-color: var(--text-primary);
+  color: var(--bg-app);
+}
+
+.engine-setup-dot.is-missing {
+  background: transparent;
+  border-color: var(--text-muted);
+}
+
+.engine-setup-row-name {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.engine-setup-row-meta {
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 280px;
+}
+
+.engine-setup-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.engine-setup-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.75rem;
+  color: var(--text-primary);
+}
+
+.engine-setup-progress-pct {
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+
+.engine-setup-progress-track {
+  width: 100%;
+  height: 4px;
+  background: var(--border-subtle);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.engine-setup-progress-fill {
+  height: 100%;
+  background: var(--text-primary);
+  transition: width 180ms ease;
+}
+
+.engine-setup-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.06);
+  color: #dc2626;
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.engine-setup-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.engine-setup-btn-primary,
+.engine-setup-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 0.45rem 0.85rem;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.engine-setup-btn-primary {
+  background: var(--text-primary);
+  color: var(--bg-app);
+  border: 1px solid var(--text-primary);
+}
+
+.engine-setup-btn-primary:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.engine-setup-btn-secondary {
+  background: var(--bg-app);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+}
+
+.engine-setup-btn-secondary:hover:not(:disabled) {
+  background: var(--bg-surface);
+}
+
+.engine-setup-btn-primary:disabled,
+.engine-setup-btn-secondary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.engine-setup-manual-form {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.engine-setup-manual-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.42rem 0.65rem;
+  font-size: 0.76rem;
+  font-family: var(--font-mono);
+  background: var(--bg-app);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+}
+
+.engine-setup-spin {
+  animation: orionSpin 1s linear infinite;
+}

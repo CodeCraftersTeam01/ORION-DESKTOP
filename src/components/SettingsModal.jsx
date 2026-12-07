@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { X, Sun, Moon, Laptop, Volume2, Trash2 } from 'lucide-react';
 import { soundEffects } from '../utils/soundEffects';
+import EngineSetupCard from './EngineSetupCard';
 
 export default function SettingsModal({
   isOpen = false,
@@ -13,6 +14,12 @@ export default function SettingsModal({
   onClearAllSessions,
   isPage = false,
   onOpenUpdates,
+  engineSetupStatus = null,
+  engineSetupProgress = null,
+  isSettingUpEngine = false,
+  engineSetupError = null,
+  onStartEngineSetup,
+  onSaveEnginePath,
 }) {
   // Close on Escape
   useEffect(() => {
@@ -117,6 +124,20 @@ export default function SettingsModal({
             </button>
           </div>
         </div>
+
+        {/* Section: Engine & Runtime */}
+        {engineSetupStatus && (
+          <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+            <EngineSetupCard
+              setupStatus={engineSetupStatus}
+              setupProgress={engineSetupProgress}
+              isSettingUp={isSettingUpEngine}
+              setupError={engineSetupError}
+              onStartSetup={onStartEngineSetup}
+              onSaveCustomPath={onSaveEnginePath}
+            />
+          </div>
+        )}
 
         {/* Section: Clear History */}
         <div className="settings-row danger">

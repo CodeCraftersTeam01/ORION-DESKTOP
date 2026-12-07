@@ -124,6 +124,7 @@ const UpdateCheckView = lazy(() => import('./components/UpdateCheckView'));
 const VoiceCallingOverlay = lazy(() => import('./components/VoiceCallingOverlay'));
 
 import UpdateNotificationToast from './components/UpdateNotificationToast';
+import EngineSetupCard from './components/EngineSetupCard';
 import ThinkingIndicator from './components/ThinkingIndicator';
 import ToolCallBlock from './components/ToolCallBlock';
 import ThoughtBlock from './components/ThoughtBlock';
@@ -965,6 +966,99 @@ export default function App() {
   const [updateResult, setUpdateResult] = useState(null);
   const [updateError, setUpdateError] = useState(null);
   const [isUpdateToastDismissed, setIsUpdateToastDismissed] = useState(false);
+
+  // Engine & Runtime Auto-Setup State
+  const [engineSetupStatus, setEngineSetupStatus] = useState(null);
+  const [engineSetupProgress, setEngineSetupProgress] = useState(null);
+  const [isSettingUpEngine, setIsSettingUpEngine] = useState(false);
+  const [engineSetupError, setEngineSetupError] = useState(null);
+
+  const fetchEngineSetupStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/agent/setup-status');
+      if (res.ok) {
+        const data = await res.json();
+        setEngineSetupStatus(data);
+        if (data.inProgress) {
+          setIsSettingUpEngine(true);
+        }
+      }
+    } catch (err) {
+      console.warn('Gagal memeriksa status Orion Engine:', err);
+    }
+  }, []);
+
+  const handleStartEngineSetup = async (force = false) => {
+    setIsSettingUpEngine(true);
+    setEngineSetupError(null);
+    setEngineSetupProgress({ stage: 'checking', message: 'Memulai setup Orion Engine...', percent: 5 });
+    try {
+      const res = await fetch('/api/agent/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Gagal memulai setup Orion Engine.');
+      }
+    } catch (err) {
+      setIsSettingUpEngine(false);
+      setEngineSetupError(err.message || 'Gagal memulai setup Orion Engine.');
+    }
+  };
+
+  const handleSaveEnginePath = async (enginePath) => {
+    setEngineSetupError(null);
+    try {
+      const res = await fetch('/api/agent/setup-path', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enginePath }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setEngineSetupError(data.error || 'Path engine tidak valid.');
+        return false;
+      }
+      setEngineSetupStatus(data);
+      showToast?.('Path Orion Engine berhasil disimpan.');
+      return true;
+    } catch (err) {
+      setEngineSetupError(err.message || 'Gagal menyimpan path engine.');
+      return false;
+    }
+  };
+
+  useEffect(() => {
+    fetchEngineSetupStatus();
+  }, [fetchEngineSetupStatus]);
+
+  useEffect(() => {
+    const listenFn = window.__TAURI__?.event?.listen;
+    if (typeof listenFn !== 'function') return;
+    let unlisten = null;
+    listenFn('orion:engine-setup-progress', (event) => {
+      const payload = event?.payload;
+      if (!payload) return;
+      setEngineSetupProgress(payload);
+      if (payload.done) {
+        setIsSettingUpEngine(false);
+        if (payload.error) {
+          setEngineSetupError(payload.error);
+        } else {
+          setEngineSetupError(null);
+          showToast?.('Runtime Bun & Orion Engine siap digunakan.');
+        }
+        fetchEngineSetupStatus();
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      if (typeof unlisten === 'function') unlisten();
+    };
+  }, [fetchEngineSetupStatus, showToast]);
 
   const handlePerformUpdate = async () => {
     setIsUpdating(true);
@@ -5313,6 +5407,12 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                   onSelectThemeMode={handleSelectThemeMode}
                   onClearAllSessions={handleClearAllSessions}
                   onOpenUpdates={() => setCurrentView('updates')}
+                  engineSetupStatus={engineSetupStatus}
+                  engineSetupProgress={engineSetupProgress}
+                  isSettingUpEngine={isSettingUpEngine}
+                  engineSetupError={engineSetupError}
+                  onStartEngineSetup={handleStartEngineSetup}
+                  onSaveEnginePath={handleSaveEnginePath}
                 />
               )}
             </div>
@@ -5431,6 +5531,18 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
                       </h1>
                     </div>
                   </div>
+
+                  {engineSetupStatus && !engineSetupStatus.ready && (
+                    <EngineSetupCard
+                      compact={true}
+                      setupStatus={engineSetupStatus}
+                      setupProgress={engineSetupProgress}
+                      isSettingUp={isSettingUpEngine}
+                      setupError={engineSetupError}
+                      onStartSetup={handleStartEngineSetup}
+                      onSaveCustomPath={handleSaveEnginePath}
+                    />
+                  )}
                 </div>
           ) : (
             /* Messages Stream (Active conversation in Chat view) */

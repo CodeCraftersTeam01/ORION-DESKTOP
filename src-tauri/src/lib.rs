@@ -1,4 +1,5 @@
 mod config_store;
+mod engine_setup;
 mod rpc_engine;
 mod sessions;
 mod updater;
@@ -9,6 +10,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, RunEvent, State};
 
 use config_store::ConfigStore;
+use engine_setup::EngineSetupManager;
 use rpc_engine::RpcEngineManager;
 use sessions::SessionStore;
 use updater::UpdateManager;
@@ -20,6 +22,7 @@ pub struct AppState {
     pub workspace: WorkspaceManager,
     pub config: ConfigStore,
     pub updater: UpdateManager,
+    pub engine_setup: EngineSetupManager,
 }
 
 impl AppState {
@@ -30,6 +33,7 @@ impl AppState {
             workspace: WorkspaceManager::new(),
             config: ConfigStore::new(),
             updater: UpdateManager::new(),
+            engine_setup: EngineSetupManager::new(),
         }
     }
 }
@@ -227,6 +231,18 @@ async fn api_dispatch(
             "available": state.rpc.is_available(),
             "tools": []
         })),
+        ("GET", "/api/agent/setup-status") => Ok(state.engine_setup.get_status()),
+        ("POST", "/api/agent/setup") => {
+            let force = bool_from_body(&body_val, &["force"]).unwrap_or(false);
+            Ok(state.engine_setup.start_setup(app.clone(), force))
+        }
+        ("POST", "/api/agent/setup-path") => {
+            let engine_path = str_from_body(&body_val, &["enginePath", "customEnginePath", "path"]);
+            let bun_path = str_from_body(&body_val, &["bunPath", "customBunPath"]);
+            Ok(state
+                .engine_setup
+                .set_custom_paths(engine_path.as_deref(), bun_path.as_deref()))
+        }
 
         // Workspace
         ("GET", "/api/workspace/info") => Ok(state.workspace.get_info()),

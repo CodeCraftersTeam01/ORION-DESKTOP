@@ -35,6 +35,57 @@ fn emit_stream(app: &AppHandle, stream_id: &str, event: Value) {
     let _ = app.emit(&event_name, event);
 }
 
+fn find_cli_session_file_in_dir(sessions_root: &Path, raw_id: &str) -> Option<String> {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty()
+        || trimmed == "default"
+        || trimmed == "session-default"
+        || trimmed.starts_with("session-")
+    {
+        return None;
+    }
+
+    let exact_name = format!("{}.jsonl", trimmed);
+    let suffix_name = format!("_{}.jsonl", trimmed);
+    let entries = std::fs::read_dir(sessions_root).ok()?;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let Ok(files) = std::fs::read_dir(&path) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let fpath = file.path();
+                if !fpath.is_file() {
+                    continue;
+                }
+                if let Some(name) = fpath.file_name().and_then(|n| n.to_str()) {
+                    if name == exact_name || name.ends_with(&suffix_name) {
+                        return Some(fpath.to_string_lossy().to_string());
+                    }
+                }
+            }
+        } else if path.is_file() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if name == exact_name || name.ends_with(&suffix_name) {
+                    return Some(path.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn find_cli_session_file_by_id(raw_id: &str) -> Option<String> {
+    let sessions_root = dirs::home_dir()?
+        .join(".orion-cli")
+        .join("agent")
+        .join("sessions");
+    find_cli_session_file_in_dir(&sessions_root, raw_id)
+}
+
 fn effective_workspace_root(workspace_root: &str) -> String {
     let trimmed = workspace_root.trim();
     if !trimmed.is_empty() && trimmed != "/" && trimmed != "\\" && Path::new(trimmed).exists() {
@@ -50,7 +101,7 @@ fn effective_workspace_root(workspace_root: &str) -> String {
         .unwrap_or_else(|_| ".".to_string())
 }
 
-fn resolve_bun_binary() -> Option<PathBuf> {
+pub fn resolve_bun_binary() -> Option<PathBuf> {
     for env_key in ["ORION_BUN_BIN", "BUN_BIN"] {
         if let Ok(val) = std::env::var(env_key) {
             let p = PathBuf::from(val.trim());
@@ -58,6 +109,18 @@ fn resolve_bun_binary() -> Option<PathBuf> {
                 return Some(p);
             }
         }
+    }
+
+    let cfg = crate::engine_setup::read_desktop_engine_config();
+    if let Some(custom) = cfg.custom_bun_path {
+        let p = PathBuf::from(custom.trim());
+        if !custom.trim().is_empty() && p.exists() {
+            return Some(p);
+        }
+    }
+
+    if let Some(managed) = crate::engine_setup::managed_bun_path() {
+        return Some(managed);
     }
 
     let bin_name = if cfg!(windows) { "bun.exe" } else { "bun" };
@@ -91,12 +154,24 @@ fn resolve_bun_binary() -> Option<PathBuf> {
     None
 }
 
-fn resolve_engine_cli() -> Option<PathBuf> {
+pub fn resolve_engine_cli() -> Option<PathBuf> {
     if let Ok(val) = std::env::var("ORION_ENGINE_CLI") {
         let p = PathBuf::from(val.trim());
         if !val.trim().is_empty() && p.exists() {
             return Some(p);
         }
+    }
+
+    let cfg = crate::engine_setup::read_desktop_engine_config();
+    if let Some(custom) = cfg.custom_engine_path {
+        let p = PathBuf::from(custom.trim());
+        if !custom.trim().is_empty() && p.exists() {
+            return Some(p);
+        }
+    }
+
+    if let Some(managed) = crate::engine_setup::managed_engine_cli_path() {
+        return Some(managed);
     }
 
     let rel_suffix = Path::new("ORIONAI")
@@ -1327,6 +1402,7 @@ struct RpcHandle {
     pending_approvals: Arc<Mutex<HashMap<String, PendingUiEntry>>>,
     cli_session_id: Arc<Mutex<Option<String>>>,
     cli_session_file: Arc<Mutex<Option<String>>>,
+    resume_session_path: Arc<Mutex<Option<String>>>,
     last_model_key: Arc<Mutex<Option<String>>>,
     last_thinking_level: Arc<Mutex<Option<String>>>,
     needs_abort_before_next_prompt: AtomicBool,
@@ -1339,6 +1415,7 @@ impl RpcHandle {
         workspace_root: String,
         extra_env: HashMap<String, String>,
         pending_approvals: Arc<Mutex<HashMap<String, PendingUiEntry>>>,
+        resume_session_path: Option<String>,
     ) -> Arc<Self> {
         Arc::new(Self {
             workspace_root,
@@ -1351,6 +1428,7 @@ impl RpcHandle {
             pending_approvals,
             cli_session_id: Arc::new(Mutex::new(None)),
             cli_session_file: Arc::new(Mutex::new(None)),
+            resume_session_path: Arc::new(Mutex::new(resume_session_path)),
             last_model_key: Arc::new(Mutex::new(None)),
             last_thinking_level: Arc::new(Mutex::new(None)),
             needs_abort_before_next_prompt: AtomicBool::new(false),
@@ -1500,6 +1578,39 @@ Orion Desktop On-Point Execution & Antigravity Swarm Discipline:\n\
                 "level": "progress"
             }))
             .await;
+
+        // Fresh child process: force model/thinking re-sync on next turn.
+        *self.last_model_key.lock().await = None;
+        *self.last_thinking_level.lock().await = None;
+
+        // Resume persisted CLI session JSONL so reopened chats or restarted workers keep full context.
+        let target_resume = {
+            let existing = self.cli_session_file.lock().await.clone();
+            if existing.is_some() {
+                existing
+            } else {
+                self.resume_session_path.lock().await.clone()
+            }
+        };
+        if let Some(session_path) =
+            target_resume.filter(|p| !p.trim().is_empty() && Path::new(p).exists())
+        {
+            if let Ok(resp) = self
+                .write_command(
+                    json!({
+                        "type": "switch_session",
+                        "sessionPath": session_path,
+                    }),
+                    8000,
+                )
+                .await
+            {
+                if resp.get("success").and_then(|v| v.as_bool()).unwrap_or(true) {
+                    *self.cli_session_file.lock().await = Some(session_path);
+                    *self.cli_session_id.lock().await = None;
+                }
+            }
+        }
 
         Ok(())
     }
@@ -2326,10 +2437,12 @@ impl RpcEngineManager {
             extra_env.insert("ORION_API_KEY".to_string(), api_key.to_string());
         }
 
+        let resume_session_path = find_cli_session_file_by_id(raw_id);
         let handle = RpcHandle::new(
             effective_root,
             extra_env,
             Arc::clone(&self.pending_approvals),
+            resume_session_path,
         );
         map.insert(key, Arc::clone(&handle));
         handle
@@ -3685,6 +3798,7 @@ User request:\n{}",
                 workspace_root.clone(),
                 extra_env,
                 Arc::clone(&manager.pending_approvals),
+                None,
             );
             {
                 let mut runs = manager.btw_active_runs.lock().await;
@@ -3845,7 +3959,10 @@ User request:\n{}",
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_path_from_patch_text, format_tool_result_for_ui, parse_html_form_for_ui};
+    use super::{
+        extract_path_from_patch_text, find_cli_session_file_in_dir, format_tool_result_for_ui,
+        parse_html_form_for_ui,
+    };
     use serde_json::json;
 
     #[test]
@@ -3890,5 +4007,29 @@ mod tests {
             &json!({ "patch": patch }),
         );
         assert_eq!(formatted_from_args["path"], "../server/db.js");
+    }
+
+    #[test]
+    fn finds_persisted_cli_session_jsonl_and_ignores_placeholder_ids() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "orion-session-resume-test-{}",
+            std::process::id()
+        ));
+        let proj_dir = tmp_dir.join("--workspace-demo--");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&proj_dir).expect("create temp session dir");
+
+        let session_file = proj_dir.join("2026-12-07T10-00-00Z_abc12345-def6.jsonl");
+        std::fs::write(&session_file, "{}\n").expect("write mock jsonl");
+
+        assert_eq!(
+            find_cli_session_file_in_dir(&tmp_dir, "abc12345-def6"),
+            Some(session_file.to_string_lossy().to_string())
+        );
+        assert_eq!(find_cli_session_file_in_dir(&tmp_dir, "session-170000"), None);
+        assert_eq!(find_cli_session_file_in_dir(&tmp_dir, "default"), None);
+        assert_eq!(find_cli_session_file_in_dir(&tmp_dir, "nonexistent-id"), None);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
