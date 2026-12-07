@@ -1058,7 +1058,7 @@ export default function App() {
     return () => {
       if (typeof unlisten === 'function') unlisten();
     };
-  }, [fetchEngineSetupStatus, showToast]);
+  }, [fetchEngineSetupStatus]);
 
   const handlePerformUpdate = async () => {
     setIsUpdating(true);
