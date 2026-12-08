@@ -86,6 +86,12 @@ export default function VoiceCallingOverlay({
             </div>
           )}
 
+          {agentStatus === 'thinking' && (
+            <div className="voice-user-transcript" style={{ opacity: 0.72, fontSize: '0.88rem' }}>
+              <p className="voice-user-text">Orion sedang menyiapkan respons...</p>
+            </div>
+          )}
+
           {/* Spoken AI Response: Stays visible until replaced by next turn */}
           {formattedAgentResponse && (
             <div

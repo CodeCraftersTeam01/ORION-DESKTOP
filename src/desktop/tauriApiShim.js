@@ -395,6 +395,18 @@ function installTauriApiShim() {
         body,
       });
 
+      if (data && typeof data === 'object' && typeof data.__raw_base64__ === 'string') {
+        const binStr = atob(data.__raw_base64__);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) {
+          bytes[i] = binStr.charCodeAt(i);
+        }
+        return new Response(bytes, {
+          status: 200,
+          headers: { 'Content-Type': data.__content_type__ || 'audio/mpeg' },
+        });
+      }
+
       const status =
         data && typeof data === 'object' && typeof data.__http_status__ === 'number'
           ? data.__http_status__

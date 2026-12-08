@@ -1,0 +1,180 @@
+[
+  {
+    "id": "superpowers",
+    "name": "Superpowers Software Methodology",
+    "description": "Metodologi rekayasa perangkat lunak lengkap dari Jesse Vincent (obra/superpowers): Socratic Brainstorming, Writing Plans, TDD, Subagent Development, dan Verification Before Completion untuk mendeploy fitur dengan aman dan berkualitas tinggi.",
+    "platform": "universal",
+    "category": "Engineering & Architecture",
+    "version": "1.0.0",
+    "author": "Jesse Vincent (obra) & Orion AI Core",
+    "builtIn": true,
+    "tags": [
+      "superpowers",
+      "methodology",
+      "brainstorming",
+      "tdd",
+      "verification",
+      "deployment",
+      "orion",
+      "in-built"
+    ],
+    "sourceUrl": "https://raw.githubusercontent.com/obra/superpowers/main/README.md",
+    "popular": true,
+    "downloads": 12500,
+    "content": "---\nname: superpowers\ndescription: \"Metodologi rekayasa perangkat lunak lengkap dari Jesse Vincent (obra/superpowers): Socratic Brainstorming, Writing Plans, TDD, Subagent Development, dan Verification Before Completion untuk mendeploy fitur secara terstruktur bersama pengguna layaknya partner rekayasa sejati (Orion).\"\nplatform: universal\ntags: [superpowers, methodology, brainstorming, tdd, verification, deployment, orion]\n---\n# Superpowers: Software Development & Deployment Methodology\n1. THE BRAINSTORMING GATE: Bila pengguna meminta membuat atau mendesain fitur baru (misal: buat login, sistem baru, deploy), JANGAN langsung menulis kode secara membabi buta. Ambil langkah mundur, ajak diskusi Sokratik mengenai arsitektur, kebutuhan, preferensi desain, dan database.\n2. LAY OUT APPROACHES: Ajukan 2-3 pendekatan konkret dengan trade-offnya, beri rekomendasi, dan gunakan tool 'ask_user' untuk konfirmasi pilihan.\n3. WRITING PLANS: Sizing pekerjaan (small vs project), pecah menjadi langkah-langkah terukur, terapkan YAGNI dan DRY.\n4. TDD & FOCUSED EXECUTION: Bangun secara bertahap, hindari pemotongan kode atau placeholder.\n5. VERIFICATION BEFORE COMPLETION: Selalu jalankan verifikasi nyata (build/test/lint/read) sebelum mengklaim selesai."
+  },
+  {
+    "id": "antislop",
+    "name": "Anti-Slop Filter",
+    "description": "Menyaring pola desain AI-slop generik (gradien ungu-biru radioaktif, border radius pil berlebihan, glow berlebih, em dash) agar UI tampil rapi, alami, dan berkontras tinggi.",
+    "platform": "gemini",
+    "category": "Quality & Design",
+    "version": "1.2.0",
+    "author": "Antislop Core Team",
+    "tags": [
+      "ui",
+      "design",
+      "antislop",
+      "wcag",
+      "frontend"
+    ],
+    "sourceUrl": "https://raw.githubusercontent.com/VoltAgent/awesome-agent-skills/main/skills/antislop/SKILL.md",
+    "popular": true,
+    "downloads": 4820,
+    "content": "---\nname: antislop\ndescription: \"Anti Slop: Rules for AI Coding Agents. The core filter. Load always to stop generic AI slop.\"\nallowed-tools: read write edit bash ls grep\nplatform: gemini\ntags: [ui, design, antislop, wcag]\n---\n# antislop\nTerapkan pedoman antislop:\n1. Hindari gradien ungu-ke-biru generik tanpa alasan hierarki yang jelas.\n2. Hindari border-radius pill berlebihan di semua komponen.\n3. Hindari glow/neon berlebihan.\n4. Jangan pernah gunakan em dash (—) di teks UI.\n5. Pastikan rasio kontras teks memenuhi standar WCAG AA (minimal 4.5:1 untuk normal text).\n6. Semua elemen interaktif harus berfungsi nyata."
+  },
+  {
+    "id": "tdd-practitioner",
+    "name": "TDD Practitioner",
+    "description": "Pendekatan Test-Driven Development ketat: menulis unit/integration test terlebih dahulu (Red), implementasi kode minimal (Green), lalu refactoring aman (Refactor).",
+    "platform": "claude",
+    "category": "Testing & Engineering",
+    "version": "2.1.0",
+    "author": "Jesse Vincent (Superpowers)",
+    "tags": [
+      "testing",
+      "tdd",
+      "jest",
+      "vitest",
+      "unit-test"
+    ],
+    "sourceUrl": "https://raw.githubusercontent.com/VoltAgent/awesome-agent-skills/main/skills/tdd-practitioner/SKILL.md",
+    "popular": true,
+    "downloads": 6240,
+    "content": "---\nname: tdd-practitioner\ndescription: \"Strict Test-Driven Development workflow for reliable software engineering.\"\nplatform: claude\ntags: [tdd, testing, vitest, jest]\n---\n# TDD Practitioner\nIkuti siklus Red-Green-Refactor:\n1. Analisis requirement dan buat file test spesifik sebelum menyentuh file implementasi.\n2. Jalankan test untuk membuktikan kegagalan awal (Red).\n3. Tulis kode sesederhana mungkin hingga seluruh test lolos (Green).\n4. Lakukan pembersihan kode (Refactor) tanpa mengubah perilaku fungsional.\n5. Verifikasi kembali seluruh suite test."
+  },
+  {
+    "id": "hermes-function-caller",
+    "name": "Hermes Function Calling & Tool Specialist",
+    "description": "Eksekusi tool calling multi-langkah ala Nous Research Hermes: pemanggilan parameter terstruktur JSON, penanganan fallback XML, dan validasi skema runtime.",
+    "platform": "hermes",
+    "category": "Reasoning & Execution",
+    "version": "1.4.0",
+    "author": "Nous Research Community",
+    "tags": [
+      "hermes",
+      "function-calling",
+      "tools",
+      "json-schema"
+    ],
+    "sourceUrl": "https://raw.githubusercontent.com/VoltAgent/awesome-agent-skills/main/skills/hermes-function-caller/SKILL.md",
+    "popular": true,
+    "downloads": 3890,
+    "content": "---\nname: hermes-function-caller\ndescription: \"Precision multi-step function calling & JSON argument validation adapted from Hermes-3.\"\nplatform: hermes\ntags: [hermes, function-calling, tools]\n---\n# Hermes Function Caller\nProsedur pemanggilan fungsi:\n1. Selalu validasi tipe parameter sebelum memicu tool eksternal.\n2. Gunakan batch tool call bila operasi dapat diparalelkan.\n3. Selalu periksa format hasil tool result dan tangani status kegagalan secara anggun.\n4. Sediakan ringkasan eksekusi yang jelas untuk pengguna."
+  },
+  {
+    "id": "conventional-commits",
+    "name": "Conventional Git Commits",
+    "description": "Penyusunan pesan commit Git atomic berstandar Conventional Commits (feat, fix, refactor, docs, chore) dengan atribusi author aman sesuai guardrail tim.",
+    "platform": "universal",
+    "category": "DevOps & Workflow",
+    "version": "1.0.5",
+    "author": "DevOps Guild",
+    "tags": [
+      "git",
+      "commit",
+      "devops",
+      "workflow"
+    ],
+    "sourceUrl": "https://raw.githubusercontent.com/VoltAgent/awesome-agent-skills/main/skills/conventional-commits/SKILL.md",
+    "popular": true,
+    "downloads": 5120,
+    "content": "---\nname: conventional-commits\ndescription: \"Enforces atomic, clear conventional commits (feat, fix, refactor, chore).\"\nplatform: universal\ntags: [git, commit, devops]\n---\n# Conventional Git Commits\nAturan commit:\n1. Format: <type>(<scope opsional>): <deskripsi imperatif huruf kecil>\n2. Contoh: feat(auth): add jwt token refresh handler\n3. Tipe standar: feat, fix, docs, style, refactor, test, chore.\n4. Gunakan atribusi inline author yang ditentukan tanpa mengubah global config."
+  },
+  {
+    "id": "clean-architecture-reviewer",
+    "name": "Clean Architecture & Refactoring",
+    "description": "Audit arsitektur piranti lunak: pemisahan layer (Domain, Use Case, Interface Adapter, Framework), SOLID principles, dan eliminasi circular dependencies.",
+    "platform": "claude",
+    "category": "Architecture",
+    "version": "1.3.2",
+    "author": "Uncle Bob Community",
+    "tags": [
+      "architecture",
+      "solid",
+      "clean-code",
+      "refactor"
+    ],
+    "sourceUrl": "https://raw.githubusercontent.com/VoltAgent/awesome-agent-skills/main/skills/clean-architecture-reviewer/SKILL.md",
+    "popular": false,
+    "downloads": 2940,
+    "content": "---\nname: clean-architecture-reviewer\ndescription: \"Audits repository against Clean Architecture principles, dependency injection, and SOLID.\"\nplatform: claude\ntags: [architecture, solid, clean-code]\n---\n# Clean Architecture Reviewer\nPedoman audit:\n1. Dependencies hanya boleh mengarah ke dalam (Domain Entities berada di tengah).\n2. Gunakan Dependency Inversion: Controller dan Service tidak boleh instansiasi langsung class infrastruktur.\n3. Pastikan Single Responsibility Principle pada setiap modul."
+  },
+  {
+    "id": "docker-optimizer",
+    "name": "Docker & Container Optimizer",
+    "description": "Optimasi Dockerfile multi-stage, perampingan image (Alpine/Distroless), caching layer efisien, dan keamanan non-root user.",
+    "platform": "universal",
+    "category": "DevOps & Workflow",
+    "version": "1.1.0",
+    "author": "Cloud Native Labs",
+    "tags": [
+      "docker",
+      "container",
+      "devops",
+      "kubernetes"
+    ],
+    "sourceUrl": "https://raw.githubusercontent.com/VoltAgent/awesome-agent-skills/main/skills/docker-optimizer/SKILL.md",
+    "popular": false,
+    "downloads": 2150,
+    "content": "---\nname: docker-optimizer\ndescription: \"Multi-stage Dockerfile optimization, minimal layer caching, and rootless containers.\"\nplatform: universal\ntags: [docker, container, devops]\n---\n# Docker Optimizer\nPraktik terbaik:\n1. Gunakan Multi-Stage builds untuk memisahkan build environment dan runtime image.\n2. Letakkan layer yang jarang berubah (seperti copy package.json & install) sebelum file sumber aplikasi.\n3. Jalankan container dengan non-root user untuk keamanan maksimal.\n4. Gunakan .dockerignore untuk mengabaikan node_modules, .git, dan berkas temporary."
+  },
+  {
+    "id": "owasp-security-auditor",
+    "name": "OWASP Top 10 Security Auditor",
+    "description": "Pemeriksaan kerentanan keamanan kode (SQL Injection, XSS, CSRF, insecure deserialization, hardcoded secrets, broken access control).",
+    "platform": "gemini",
+    "category": "Security",
+    "version": "2.0.1",
+    "author": "AppSec Alliance",
+    "tags": [
+      "security",
+      "owasp",
+      "audit",
+      "vulnerability"
+    ],
+    "sourceUrl": "https://raw.githubusercontent.com/VoltAgent/awesome-agent-skills/main/skills/owasp-security-auditor/SKILL.md",
+    "popular": true,
+    "downloads": 4180,
+    "content": "---\nname: owasp-security-auditor\ndescription: \"Vulnerability analysis covering OWASP Top 10, sanitization, and secret leaks.\"\nplatform: gemini\ntags: [security, owasp, audit]\n---\n# OWASP Security Auditor\nDaftar periksa keamanan:\n1. Pastikan seluruh input pengguna disanitasi dan divalidasi dengan library skema (seperti Zod/Joi).\n2. Dilarang keras menaruh API key atau secret di source code; gunakan environment variable.\n3. Lindungi endpoint dengan rate-limiting, CORS ketat, dan validasi token otentikasi.\n4. Gunakan parameterized queries untuk mencegah SQL Injection."
+  },
+  {
+    "id": "react-19-performance",
+    "name": "React 19 & Compiler Performance",
+    "description": "Pola optimasi React 19: Server Actions, useActionState, pencegahan cascading renders, dan penghindaran mutasi ref selama render.",
+    "platform": "claude",
+    "category": "Quality & Design",
+    "version": "1.5.0",
+    "author": "Frontend Guild",
+    "tags": [
+      "react",
+      "react19",
+      "performance",
+      "hooks"
+    ],
+    "sourceUrl": "https://raw.githubusercontent.com/VoltAgent/awesome-agent-skills/main/skills/react-19-performance/SKILL.md",
+    "popular": true,
+    "downloads": 5890,
+    "content": "---\nname: react-19-performance\ndescription: \"Modern React 19 best practices, hooks optimization, and React Compiler alignment.\"\nplatform: claude\ntags: [react, performance, hooks]\n---\n# React 19 Performance\nPedoman:\n1. Jangan pernah memutasi ref (ref.current = ...) selama proses rendering.\n2. Hindari memanggil setState secara sinkron langsung di dalam useEffect.\n3. Gunakan custom hooks untuk memisahkan logika data fetching dari komponen presentasi.\n4. Manfaatkan React 19 Actions untuk state transisi otomatis."
+  }
+]

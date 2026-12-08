@@ -1214,8 +1214,8 @@ export default function App() {
   const startVoiceSpeechRecognition = () => {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
-      console.warn('SpeechRecognition API not available in this browser');
-      showToast('Browser ini (Zen/Firefox) belum mendukung Web Speech. Silakan buka di Safari atau Chrome untuk transkripsi suara.');
+      console.warn('SpeechRecognition API not available in this WebView');
+      showToast('Speech-to-Text bawaan WebView belum tersedia di perangkat ini.');
       return;
     }
 
@@ -1248,8 +1248,13 @@ export default function App() {
 
         const currentSpeech = (final || interim).trim();
         if (currentSpeech) {
+          const prevSpeech = voiceTranscriptAccumulatorRef.current.trim();
+          const hasChanged = currentSpeech !== prevSpeech;
+          const isFinalChunk = final.trim().length > 0;
           voiceTranscriptAccumulatorRef.current = currentSpeech;
-          setVoiceUserTranscript(currentSpeech);
+          if (hasChanged) {
+            setVoiceUserTranscript(currentSpeech);
+          }
 
           // Voice-Controlled Approval / Rejection for System Tools (JARVIS Mode)
           if (voicePendingApprovalRef.current) {
@@ -1295,33 +1300,48 @@ export default function App() {
             }
           }
 
-          // Reset silence timer on new utterance
-          if (voiceSilenceTimerRef.current) {
-            clearTimeout(voiceSilenceTimerRef.current);
-          }
-
-          // User stops talking: 1500ms silence threshold triggers agent thinking & response
-          voiceSilenceTimerRef.current = setTimeout(() => {
-            const query = voiceTranscriptAccumulatorRef.current.trim();
-            if (query.length >= 2 && !voiceIsProcessingQueryRef.current && isVoiceCallingRef.current) {
-              handleTriggerVoiceAgentResponse(query);
+          // Only reset silence timer when transcript actually changes, becomes final, or no timer is armed.
+          // macOS WebKit repeatedly emits identical interim results; resetting on duplicates starves the timer forever.
+          if (hasChanged || isFinalChunk || !voiceSilenceTimerRef.current) {
+            if (voiceSilenceTimerRef.current) {
+              clearTimeout(voiceSilenceTimerRef.current);
             }
-          }, 1500);
+            const silenceDelayMs = isFinalChunk ? 450 : 1000;
+            voiceSilenceTimerRef.current = setTimeout(() => {
+              voiceSilenceTimerRef.current = null;
+              const query = voiceTranscriptAccumulatorRef.current.trim();
+              if (query.length >= 2 && !voiceIsProcessingQueryRef.current && isVoiceCallingRef.current) {
+                handleTriggerVoiceAgentResponse(query);
+              }
+            }, silenceDelayMs);
+          }
         }
       };
 
       recognition.onerror = (e) => {
-        // no-speech is normal during pauses
-        if (
-          e.error === 'no-speech' &&
-          isVoiceCallingRef.current &&
-          (!voiceIsProcessingQueryRef.current || voicePendingApprovalRef.current)
-        ) {
-          // ignore
+        if (e.error === 'no-speech' || e.error === 'aborted') {
+          return;
+        }
+        console.warn('Speech recognition error:', e.error);
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+          showToast('Izin Mikrofon / Speech Recognition ditolak macOS. Aktifkan di System Settings → Privacy & Security.');
+        } else if (e.error === 'audio-capture') {
+          showToast('Perangkat mikrofon tidak terdeteksi atau sedang dipakai aplikasi lain.');
         }
       };
 
       recognition.onend = () => {
+        const pendingQuery = voiceTranscriptAccumulatorRef.current.trim();
+        if (
+          pendingQuery.length >= 2 &&
+          isVoiceCallingRef.current &&
+          !isVoiceMutedRef.current &&
+          !voiceIsProcessingQueryRef.current &&
+          !voiceIsSpeakingRef.current
+        ) {
+          handleTriggerVoiceAgentResponse(pendingQuery);
+          return;
+        }
         // Keep listening alive unless muted or actively speaking or processing (unless waiting for approval)
         if (
           isVoiceCallingRef.current &&
@@ -1423,7 +1443,8 @@ export default function App() {
   const handleTriggerVoiceAgentResponse = async (queryText) => {
     if (!queryText || voiceIsProcessingQueryRef.current || !isVoiceCallingRef.current) return;
     voiceIsProcessingQueryRef.current = true;
-    setIsGenerating(true);
+    const voiceRunSessionId = activeSessionIdRef.current || 'default';
+    setRunningSessionIds((prev) => (prev.includes(voiceRunSessionId) ? prev : [...prev, voiceRunSessionId]));
 
     if (voiceSilenceTimerRef.current) {
       clearTimeout(voiceSilenceTimerRef.current);
@@ -1618,8 +1639,15 @@ export default function App() {
           }),
           signal,
         });
-        if (!ttsRes.ok) {
+        const contentType = (ttsRes.headers.get('content-type') || '').toLowerCase();
+        if (!ttsRes.ok || contentType.includes('application/json')) {
           fireReady();
+          let errMsg = '';
+          try {
+            const errJson = await ttsRes.json();
+            errMsg = errJson?.message || errJson?.detail || '';
+          } catch {}
+          showToast(errMsg || 'Edge TTS sedang tidak tersedia.', 'error');
           return;
         }
         const audioBlob = await ttsRes.blob();
@@ -1745,6 +1773,7 @@ export default function App() {
               : {}),
           },
           body: JSON.stringify({
+            sessionId: activeSessionIdRef.current || 'default',
             message: queryText,
             history: historyForAi,
             attachments: [],
@@ -1947,6 +1976,8 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            sessionId: `voice-${activeSessionIdRef.current || 'default'}`,
+            workspaceRoot: activeProjectPath || undefined,
             message: voicePrompt,
             history: historyForAi,
             attachments: [],
@@ -1980,8 +2011,15 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
             if (dataStr === '[DONE]') break;
             try {
               const parsed = JSON.parse(dataStr);
-              const token = parsed.chunk || parsed.token || parsed.delta || parsed.content || '';
-              if (token) accumulatedReply += token;
+              if (parsed.type === 'agent_error') {
+                throw new Error(parsed.message || parsed.error || 'Gagal mendapatkan respons AI.');
+              }
+              if (parsed.type === 'agent_done' && parsed.finalAnswer && !accumulatedReply) {
+                accumulatedReply = parsed.finalAnswer;
+              } else {
+                const token = parsed.chunk || parsed.token || parsed.delta || parsed.content || '';
+                if (token) accumulatedReply += token;
+              }
             } catch {}
           }
         }
@@ -2025,7 +2063,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
         setVoiceAgentResponse('Maaf, suara kurang jelas. Bisa tolong diulangi?');
       }
     } finally {
-      setIsGenerating(false);
+      setRunningSessionIds((prev) => prev.filter((id) => id !== voiceRunSessionId));
       if (voiceTtsAnimIntervalRef.current) {
         clearInterval(voiceTtsAnimIntervalRef.current);
         voiceTtsAnimIntervalRef.current = null;
@@ -2053,6 +2091,7 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
     try {
       voiceSelectedModelRef.current = selectedModel;
       playCosmicHumSound();
+      isVoiceCallingRef.current = true;
       setIsVoiceCalling(true);
       setIsVoiceMuted(false);
       setVoiceAgentStatus('listening');
@@ -2062,7 +2101,8 @@ PANDUAN KOMUNIKASI LISAN (VOICE CALL):
       voiceIsProcessingQueryRef.current = false;
 
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        showToast('Akses mikrofon tidak didukung di browser ini');
+        showToast('Akses mikrofon tidak tersedia pada WebView saat ini. Pastikan izin Mikrofon aktif dan aplikasi sudah di-rebuild.');
+        handleEndVoiceCalling();
         return;
       }
 

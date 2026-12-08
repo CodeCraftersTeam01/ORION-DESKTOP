@@ -30,6 +30,8 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 anyhow = "1"
 parking_lot = "0.12"
+msedge-tts = { version = "0.4.1", default-features = false, features = ["tokio-runtime"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 
 [profile.release]
 panic = "abort"

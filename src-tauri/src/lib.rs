@@ -306,12 +306,28 @@ async fn api_dispatch(
         // Skills, MCP, Cron, Jobs, Channels
         ("GET", "/api/skills") => Ok(state.config.list_skills(workspace_root.as_deref())),
         ("GET", "/api/skills/commands") => Ok(state.config.list_skill_commands(workspace_root.as_deref())),
+        ("GET", "/api/skills/hub") => {
+            let refresh = query
+                .get("refresh")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            Ok(state.config.get_skills_hub(refresh).await)
+        }
+        ("POST", "/api/skills/install") => Ok(state.config.install_skill(&body_val).await),
+        ("POST", "/api/skills/install-url") => {
+            let url = str_from_body(&body_val, &["url"]).unwrap_or_default();
+            Ok(state.config.install_skill_from_url(&url).await)
+        }
+        ("POST", "/api/skills/update-all") => {
+            Ok(state.config.update_all_skills(workspace_root.as_deref()).await)
+        }
         ("POST", "/api/skills/toggle") | ("PATCH", "/api/skills/toggle") => {
             let id = str_from_body(&body_val, &["id", "skillId", "name"]).unwrap_or_default();
             let enabled = bool_from_body(&body_val, &["enabled"]).unwrap_or(true);
             Ok(state.config.toggle_skill(&id, enabled))
         }
         ("GET", "/api/mcp") | ("GET", "/api/mcp/servers") => Ok(state.config.get_mcp_servers()),
+        ("GET", "/api/mcp/catalog") => Ok(state.config.get_mcp_catalog()),
         ("POST", "/api/mcp")
         | ("PUT", "/api/mcp")
         | ("POST", "/api/mcp/servers")
@@ -319,6 +335,8 @@ async fn api_dispatch(
         ("GET", "/api/cron") | ("GET", "/api/cron/jobs") => Ok(state.config.get_cron_jobs()),
         ("GET", "/api/jobs") => Ok(state.config.get_background_jobs()),
         ("GET", "/api/channels") => Ok(state.config.get_channels()),
+        ("GET", "/api/tts/voices") => Ok(state.config.tts_voices()),
+        ("POST", "/api/tts/speak") => Ok(state.config.tts_speak(&body_val).await),
 
         // System Auto-Updater (GitHub Releases)
         ("GET", "/api/system/update-check") => {
@@ -372,12 +390,55 @@ async fn dispatch_dynamic(
         }
     }
 
-    // /api/skills/:id/toggle
+    // /api/skills/update/:id, /api/skills/:id/toggle, /api/skills/:id
     if let Some(rest) = path.strip_prefix("/api/skills/") {
+        if let Some(id) = rest.strip_prefix("update/") {
+            if method == "POST" && !id.is_empty() && !id.contains('/') {
+                return Ok(state.config.update_skill(id, None).await);
+            }
+        }
         if let Some(id) = rest.strip_suffix("/toggle") {
             if matches!(method, "POST" | "PATCH") {
                 let enabled = bool_from_body(body, &["enabled"]).unwrap_or(true);
                 return Ok(state.config.toggle_skill(id, enabled));
+            }
+        }
+        if !rest.is_empty() && !rest.contains('/') {
+            return match method {
+                "GET" => Ok(state.config.get_skill_details(rest, None)),
+                "DELETE" => Ok(state.config.delete_skill(rest)),
+                _ => Ok(json!({ "success": true })),
+            };
+        }
+    }
+
+    // /api/mcp/catalog/:id/install, /api/mcp/:id/toggle|authenticate|test, /api/mcp/:id
+    if let Some(rest) = path.strip_prefix("/api/mcp/") {
+        if let Some(cat_rest) = rest.strip_prefix("catalog/") {
+            if let Some(id) = cat_rest.strip_suffix("/install") {
+                if method == "POST" && !id.is_empty() {
+                    return Ok(state.config.install_mcp_from_catalog(id, body));
+                }
+            }
+        }
+        if let Some(id) = rest.strip_suffix("/toggle") {
+            if method == "POST" && !id.is_empty() {
+                return Ok(state.config.toggle_mcp_server(id));
+            }
+        }
+        if let Some(id) = rest.strip_suffix("/authenticate") {
+            if method == "POST" && !id.is_empty() {
+                return Ok(state.config.authenticate_mcp_server(id, body));
+            }
+        }
+        if let Some(id) = rest.strip_suffix("/test") {
+            if method == "POST" && !id.is_empty() {
+                return Ok(state.config.ping_mcp_server(id).await);
+            }
+        }
+        if !rest.is_empty() && !rest.contains('/') {
+            if method == "DELETE" {
+                return Ok(state.config.delete_mcp_server(rest));
             }
         }
     }

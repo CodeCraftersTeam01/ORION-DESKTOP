@@ -20,7 +20,8 @@
         "minWidth": 960,
         "minHeight": 640,
         "resizable": true,
-        "backgroundColor": "#121214"
+        "backgroundColor": "#121214",
+        "useHttpsScheme": true
       }
     ],
     "security": {

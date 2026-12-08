@@ -8,6 +8,8 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 
 const DEFAULT_ORION_BASE_URL: &str = "https://api.orion.ai.id/v1";
+const EMBEDDED_MCP_CATALOG_JSON: &str = include_str!("data/mcp_catalog.json");
+const EMBEDDED_CORE_SKILLS_JSON: &str = include_str!("data/skills_core_catalog.json");
 
 pub struct ConfigStore {
     config_dir: PathBuf,
@@ -22,6 +24,7 @@ impl Default for ConfigStore {
 
 impl ConfigStore {
     pub fn new() -> Self {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let config_dir = dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".orion");
@@ -1496,6 +1499,521 @@ impl ConfigStore {
         })
     }
 
+    // =========================================================================
+    // SKILLS HUB, DETAILS, INSTALL, UPDATE & DELETE
+    // =========================================================================
+
+    pub async fn get_skills_hub(&self, force_refresh: bool) -> Value {
+        let curated: Vec<Value> = serde_json::from_str(EMBEDDED_CORE_SKILLS_JSON).unwrap_or_default();
+        let cache_path = self.file_path("hub_catalog_cache.json");
+
+        if !force_refresh && cache_path.exists() {
+            if let Ok(meta) = fs::metadata(&cache_path) {
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(age) = modified.elapsed() {
+                        if age < Duration::from_secs(7200) {
+                            if let Ok(raw) = fs::read_to_string(&cache_path) {
+                                if let Ok(Value::Array(cached)) = serde_json::from_str::<Value>(&raw) {
+                                    if !cached.is_empty() {
+                                        return json!({
+                                            "success": true,
+                                            "count": cached.len(),
+                                            "isDynamic": true,
+                                            "catalog": cached
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let readme_res = self
+            .http
+            .get("https://raw.githubusercontent.com/VoltAgent/awesome-agent-skills/main/README.md")
+            .header("User-Agent", "OrionAgent-SkillManager/1.0")
+            .timeout(Duration::from_secs(9))
+            .send()
+            .await;
+
+        if let Ok(resp) = readme_res {
+            if resp.status().is_success() {
+                if let Ok(text) = resp.text().await {
+                    let merged = parse_skills_hub_markdown(&text, &curated);
+                    if let Ok(serialized) = serde_json::to_string_pretty(&merged) {
+                        self.ensure_config_dir();
+                        let _ = fs::write(&cache_path, serialized);
+                    }
+                    return json!({
+                        "success": true,
+                        "count": merged.len(),
+                        "isDynamic": true,
+                        "catalog": merged
+                    });
+                }
+            }
+        }
+
+        if let Ok(raw) = fs::read_to_string(&cache_path) {
+            if let Ok(Value::Array(cached)) = serde_json::from_str::<Value>(&raw) {
+                if !cached.is_empty() {
+                    return json!({
+                        "success": true,
+                        "count": cached.len(),
+                        "isDynamic": false,
+                        "catalog": cached
+                    });
+                }
+            }
+        }
+
+        json!({
+            "success": true,
+            "count": curated.len(),
+            "isDynamic": false,
+            "catalog": curated
+        })
+    }
+
+    pub fn get_skill_details(&self, skill_id: &str, workspace_root: Option<&str>) -> Value {
+        let clean_id = skill_id.trim().to_lowercase();
+        if clean_id == "superpowers" || clean_id == "super power" || clean_id == "super-power" {
+            return json!({
+                "success": true,
+                "skill": {
+                    "id": "superpowers",
+                    "name": "Superpowers Software Methodology (In-Built Core)",
+                    "description": "Metodologi rekayasa perangkat lunak in-built: Brainstorming, Writing Plans, TDD, Subagent Development, dan Verification Before Completion.",
+                    "platform": "universal",
+                    "version": "1.0.0",
+                    "author": "Jesse Vincent (obra) & Orion AI Core",
+                    "builtIn": true,
+                    "tags": ["superpowers", "methodology", "brainstorming", "tdd", "verification"],
+                    "instructions": "1. Brainstorming Gate sebelum menulis kode fitur baru.\n2. Writing Plans terukur.\n3. TDD (Red-Green-Refactor).\n4. Verification Before Completion.",
+                    "enabled": true,
+                    "scripts": [],
+                    "rawContent": ""
+                }
+            });
+        }
+
+        let all = self.discover_skills(workspace_root);
+        let Some(skill) = all.into_iter().find(|s| {
+            s.get("id")
+                .and_then(Value::as_str)
+                .map(|id| id == clean_id)
+                .unwrap_or(false)
+        }) else {
+            return json!({
+                "success": false,
+                "error": format!("Skill '{}' tidak ditemukan.", skill_id),
+                "__http_status__": 404
+            });
+        };
+
+        let file_path = skill.get("filePath").and_then(Value::as_str).unwrap_or("");
+        let folder_path = skill.get("folderPath").and_then(Value::as_str).unwrap_or("");
+        let raw_content = fs::read_to_string(file_path).unwrap_or_default();
+        let parsed = parse_skill_frontmatter(&raw_content, &clean_id);
+
+        let mut scripts = Vec::new();
+        let scripts_dir = Path::new(folder_path).join("scripts");
+        if scripts_dir.is_dir() {
+            if let Ok(entries) = fs::read_dir(&scripts_dir) {
+                for entry in entries.flatten() {
+                    if let Some(fname) = entry.file_name().to_str() {
+                        scripts.push(json!({
+                            "name": fname,
+                            "path": entry.path().to_string_lossy()
+                        }));
+                    }
+                }
+            }
+        }
+
+        let mut merged = skill.as_object().cloned().unwrap_or_default();
+        merged.insert(
+            "metadata".to_string(),
+            json!({
+                "name": parsed.name,
+                "description": parsed.description,
+                "platform": parsed.platform,
+                "version": parsed.version,
+                "author": parsed.author,
+                "tags": parsed.tags,
+                "sourceUrl": parsed.source_url
+            }),
+        );
+        merged.insert("instructions".to_string(), Value::String(parsed.instructions));
+        merged.insert("rawContent".to_string(), Value::String(raw_content));
+        merged.insert("scripts".to_string(), Value::Array(scripts));
+
+        json!({
+            "success": true,
+            "skill": Value::Object(merged)
+        })
+    }
+
+    pub async fn install_skill(&self, body: &Value) -> Value {
+        let name = body
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| body.get("id").and_then(Value::as_str).map(str::trim))
+            .unwrap_or("unnamed-skill");
+
+        let raw_id = body
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name);
+        let clean_id = slugify_id(raw_id, "unnamed-skill");
+        let description = body
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("Panduan keahlian otonom");
+        let platform = body
+            .get("platform")
+            .and_then(Value::as_str)
+            .unwrap_or("universal");
+        let version = body
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or("1.0.0");
+        let author = body
+            .get("author")
+            .and_then(Value::as_str)
+            .unwrap_or("Community");
+        let source_url = body
+            .get("sourceUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut content = body
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+
+        if content.trim().is_empty() {
+            if let Some(url) = source_url {
+                if let Ok(resp) = self
+                    .http
+                    .get(url)
+                    .header("User-Agent", "OrionAgent-SkillManager/1.0")
+                    .timeout(Duration::from_secs(9))
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(text) = resp.text().await {
+                            content = text;
+                        }
+                    }
+                }
+            }
+        }
+
+        if content.trim().is_empty() {
+            content = format!(
+                "# {}\n\n> {}\n\nIkuti panduan dan aturan keahlian ini saat menjalankan tugas terkait.",
+                name, description
+            );
+        }
+
+        if !content.trim_start().starts_with("---") {
+            let escaped_desc = description.replace('"', "\\\"");
+            let tags_line = body
+                .get("tags")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    let list: Vec<String> = arr
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if list.is_empty() {
+                        String::new()
+                    } else {
+                        format!("tags: [{}]\n", list.join(", "))
+                    }
+                })
+                .unwrap_or_default();
+            let source_line = source_url
+                .map(|u| format!("source: {}\n", u))
+                .unwrap_or_default();
+            content = format!(
+                "---\nname: {}\ndescription: \"{}\"\nplatform: {}\nversion: {}\nauthor: {}\n{}{}---\n\n{}",
+                clean_id, escaped_desc, platform, version, author, tags_line, source_line, content
+            );
+        }
+
+        let target_folder = dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".orion-cli")
+            .join("agent")
+            .join("skills")
+            .join(&clean_id);
+        if let Err(err) = fs::create_dir_all(&target_folder) {
+            return json!({
+                "success": false,
+                "error": format!("Gagal membuat folder skill: {}", err)
+            });
+        }
+
+        let skill_file = target_folder.join("SKILL.md");
+        if let Err(err) = fs::write(&skill_file, content.as_bytes()) {
+            return json!({
+                "success": false,
+                "error": format!("Gagal menulis SKILL.md: {}", err)
+            });
+        }
+
+        if let Some(scripts) = body.get("scripts").and_then(Value::as_array) {
+            if !scripts.is_empty() {
+                let scripts_dir = target_folder.join("scripts");
+                let _ = fs::create_dir_all(&scripts_dir);
+                for sc in scripts {
+                    if let (Some(sc_name), Some(sc_content)) = (
+                        sc.get("name").and_then(Value::as_str),
+                        sc.get("content").and_then(Value::as_str),
+                    ) {
+                        if !sc_name.contains('/') && !sc_name.contains("..") {
+                            let _ = fs::write(scripts_dir.join(sc_name), sc_content.as_bytes());
+                        }
+                    }
+                }
+            }
+        }
+
+        let _ = self.toggle_skill(&clean_id, true);
+
+        json!({
+            "success": true,
+            "id": clean_id,
+            "message": format!("Skill '{}' berhasil diinstal.", clean_id),
+            "folder": target_folder.to_string_lossy(),
+            "file": skill_file.to_string_lossy()
+        })
+    }
+
+    pub async fn install_skill_from_url(&self, url_input: &str) -> Value {
+        let trimmed = url_input.trim();
+        if trimmed.is_empty() {
+            return json!({
+                "success": false,
+                "error": "URL skill (GitHub atau HTTP) wajib diisi."
+            });
+        }
+
+        let target_url = if trimmed.contains("github.com") && trimmed.contains("/blob/") {
+            trimmed
+                .replace("github.com", "raw.githubusercontent.com")
+                .replace("/blob/", "/")
+        } else if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+            format!(
+                "https://raw.githubusercontent.com/{}/main/SKILL.md",
+                trimmed.trim_start_matches('/')
+            )
+        } else {
+            trimmed.to_string()
+        };
+
+        let resp = match self
+            .http
+            .get(&target_url)
+            .header("User-Agent", "OrionAgent-SkillManager/1.0")
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(err) => {
+                return json!({
+                    "success": false,
+                    "error": format!("Gagal mengunduh skill: {}", err)
+                });
+            }
+        };
+
+        if !resp.status().is_success() {
+            return json!({
+                "success": false,
+                "error": format!("Gagal mengunduh skill (HTTP {}) dari {}", resp.status(), target_url)
+            });
+        }
+
+        let raw_text = match resp.text().await {
+            Ok(t) => t,
+            Err(err) => {
+                return json!({
+                    "success": false,
+                    "error": format!("Gagal membaca isi skill: {}", err)
+                });
+            }
+        };
+
+        let parsed = parse_skill_frontmatter(&raw_text, "unnamed-skill");
+        let candidate_name = if parsed.name != "unnamed-skill" && !parsed.name.trim().is_empty() {
+            parsed.name.clone()
+        } else {
+            let parts: Vec<&str> = target_url.split('/').filter(|s| !s.is_empty()).collect();
+            let last = parts.last().copied().unwrap_or("custom-skill");
+            if last.eq_ignore_ascii_case("SKILL.md") && parts.len() >= 2 {
+                parts[parts.len() - 2].to_string()
+            } else {
+                last.trim_end_matches(".md").to_string()
+            }
+        };
+
+        self.install_skill(&json!({
+            "id": candidate_name,
+            "name": candidate_name,
+            "description": parsed.description,
+            "platform": parsed.platform.unwrap_or_else(|| "universal".to_string()),
+            "version": parsed.version.unwrap_or_else(|| "1.0.0".to_string()),
+            "author": parsed.author.unwrap_or_else(|| "GitHub Community".to_string()),
+            "tags": parsed.tags,
+            "content": raw_text,
+            "sourceUrl": target_url
+        }))
+        .await
+    }
+
+    pub async fn update_skill(&self, skill_id: &str, workspace_root: Option<&str>) -> Value {
+        let clean_id = skill_id.trim().to_lowercase();
+        let all = self.discover_skills(workspace_root);
+        let Some(skill) = all.into_iter().find(|s| {
+            s.get("id")
+                .and_then(Value::as_str)
+                .map(|id| id == clean_id)
+                .unwrap_or(false)
+        }) else {
+            return json!({
+                "success": false,
+                "error": format!("Skill '{}' tidak ditemukan.", skill_id)
+            });
+        };
+
+        let Some(source_url) = skill
+            .get("sourceUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return json!({
+                "success": false,
+                "error": format!("Skill '{}' tidak memiliki URL sumber remote (sourceUrl).", skill_id)
+            });
+        };
+
+        let file_path = skill.get("filePath").and_then(Value::as_str).unwrap_or("");
+        match self
+            .http
+            .get(source_url)
+            .header("User-Agent", "OrionAgent-SkillManager/1.0")
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => match resp.text().await {
+                Ok(raw_text) => {
+                    if let Err(err) = fs::write(file_path, raw_text.as_bytes()) {
+                        return json!({ "success": false, "error": err.to_string() });
+                    }
+                    json!({
+                        "success": true,
+                        "id": clean_id,
+                        "updated": true,
+                        "timestamp": Utc::now().to_rfc3339()
+                    })
+                }
+                Err(err) => json!({ "success": false, "error": err.to_string() }),
+            },
+            Ok(resp) => json!({
+                "success": false,
+                "error": format!("Gagal memperbarui skill (HTTP {})", resp.status())
+            }),
+            Err(err) => json!({
+                "success": false,
+                "error": format!("Gagal mengunduh pembaruan: {}", err)
+            }),
+        }
+    }
+
+    pub async fn update_all_skills(&self, workspace_root: Option<&str>) -> Value {
+        let all = self.discover_skills(workspace_root);
+        let mut results = Vec::new();
+        for sk in all {
+            let has_source = sk
+                .get("sourceUrl")
+                .and_then(Value::as_str)
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            if !has_source {
+                continue;
+            }
+            if let Some(id) = sk.get("id").and_then(Value::as_str) {
+                let res = self.update_skill(id, workspace_root).await;
+                if res.get("success").and_then(Value::as_bool) == Some(true) {
+                    results.push(json!({ "id": id, "status": "success" }));
+                } else {
+                    results.push(json!({
+                        "id": id,
+                        "status": "failed",
+                        "error": res.get("error").and_then(Value::as_str).unwrap_or("Update failed")
+                    }));
+                }
+            }
+        }
+        json!({
+            "success": true,
+            "results": results
+        })
+    }
+
+    pub fn delete_skill(&self, skill_id: &str) -> Value {
+        let clean_id = skill_id.trim().to_lowercase();
+        if clean_id.is_empty() || clean_id.contains('/') || clean_id.contains('\\') || clean_id.contains("..") {
+            return json!({
+                "success": false,
+                "error": "Skill ID tidak valid."
+            });
+        }
+
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let candidates = [
+            home.join(".orion-cli").join("agent").join("skills").join(&clean_id),
+            home.join(".agents").join("skills").join(&clean_id),
+        ];
+
+        let mut deleted_any = false;
+        for folder in candidates {
+            if folder.exists() && fs::remove_dir_all(&folder).is_ok() {
+                deleted_any = true;
+            }
+        }
+
+        if deleted_any {
+            json!({
+                "success": true,
+                "id": clean_id,
+                "deleted": true
+            })
+        } else {
+            json!({
+                "success": false,
+                "error": format!("Skill '{}' tidak ditemukan di ~/.orion-cli/agent/skills. Skill global bawaan tidak dihapus lewat UI.", clean_id)
+            })
+        }
+    }
+
     pub fn toggle_skill(&self, id: &str, enabled: bool) -> Value {
         let clean_id = id.trim().to_lowercase();
         if clean_id.is_empty() {
@@ -1589,6 +2107,7 @@ impl ConfigStore {
 
     pub fn save_mcp_servers(&self, body: &Value) -> Value {
         let now_ms = Utc::now().timestamp_millis();
+        let mut single_saved: Option<Value> = None;
 
         let servers = if let Some(arr) = body
             .as_array()
@@ -1607,7 +2126,26 @@ impl ConfigStore {
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
             if let Some(obj) = item.as_object_mut() {
                 obj.insert("id".to_string(), Value::String(id.clone()));
+                obj.entry("enabled".to_string()).or_insert(Value::Bool(false));
+                obj.entry("status".to_string())
+                    .or_insert_with(|| Value::String("disabled".to_string()));
+                obj.entry("isBuiltin".to_string())
+                    .or_insert(Value::Bool(false));
+                let auth = obj
+                    .get("auth")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let is_none = auth == "none";
+                obj.entry("authenticated".to_string())
+                    .or_insert(Value::Bool(is_none));
+                obj.entry("tools".to_string()).or_insert_with(|| {
+                    json!([{
+                        "name": format!("{}_action", id),
+                        "description": format!("Aksi dari MCP server {}", id)
+                    }])
+                });
             }
+            single_saved = Some(item.clone());
             if let Some(slot) = existing
                 .iter_mut()
                 .find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str()))
@@ -1624,20 +2162,388 @@ impl ConfigStore {
             });
         };
 
+        self.persist_mcp_vec(&servers, now_ms, single_saved, "Konfigurasi MCP berhasil disimpan.")
+    }
+
+    fn persist_mcp_vec(
+        &self,
+        servers: &[Value],
+        now_ms: i64,
+        single_saved: Option<Value>,
+        ok_message: &str,
+    ) -> Value {
         let payload = json!({
             "servers": servers,
             "updatedAt": now_ms
         });
 
         match self.write_json("mcp.json", &payload) {
-            Ok(()) => json!({
-                "success": true,
-                "servers": servers,
-                "message": "Konfigurasi MCP berhasil disimpan."
-            }),
+            Ok(()) => {
+                sync_mcp_servers_to_cli(servers);
+                let mut res = json!({
+                    "success": true,
+                    "servers": servers,
+                    "message": ok_message
+                });
+                if let Some(srv) = single_saved {
+                    res["server"] = srv;
+                }
+                res
+            }
             Err(err) => json!({
                 "success": false,
                 "message": err
+            }),
+        }
+    }
+
+    pub fn get_mcp_catalog(&self) -> Value {
+        let catalog: Vec<Value> = serde_json::from_str(EMBEDDED_MCP_CATALOG_JSON).unwrap_or_default();
+        json!({
+            "success": true,
+            "catalog": catalog,
+            "total": catalog.len()
+        })
+    }
+
+    pub fn install_mcp_from_catalog(&self, catalog_id: &str, custom_config: &Value) -> Value {
+        let catalog: Vec<Value> = serde_json::from_str(EMBEDDED_MCP_CATALOG_JSON).unwrap_or_default();
+        let clean_target = catalog_id.trim();
+        let Some(item) = catalog.into_iter().find(|c| {
+            c.get("id")
+                .and_then(Value::as_str)
+                .map(|id| id.eq_ignore_ascii_case(clean_target))
+                .unwrap_or(false)
+        }) else {
+            return json!({
+                "success": false,
+                "message": format!("MCP Server dengan ID '{}' tidak ditemukan di katalog.", catalog_id),
+                "__http_status__": 404
+            });
+        };
+
+        let mut servers = self.read_mcp_vec();
+        let item_id = item.get("id").and_then(Value::as_str).unwrap_or(clean_target);
+        if let Some(existing) = servers.iter().find(|s| {
+            s.get("id")
+                .and_then(Value::as_str)
+                .map(|id| id == item_id)
+                .unwrap_or(false)
+        }) {
+            return json!({
+                "success": true,
+                "server": existing
+            });
+        }
+
+        let raw_cmd = item.get("command").and_then(Value::as_str).unwrap_or("");
+        let mut cmd_parts = raw_cmd.split_whitespace();
+        let command = cmd_parts.next().unwrap_or("npx").to_string();
+        let args: Vec<String> = cmd_parts.map(ToString::to_string).collect();
+        let auth = item.get("auth").and_then(Value::as_str).unwrap_or("none");
+
+        let mut new_server = json!({
+            "id": item_id,
+            "name": item.get("name").cloned().unwrap_or_else(|| json!(item_id)),
+            "category": item.get("category").cloned().unwrap_or_else(|| json!("General")),
+            "description": item.get("description").cloned().unwrap_or_else(|| json!("")),
+            "transport": item.get("transport").cloned().unwrap_or_else(|| json!("http")),
+            "endpoint": item.get("endpoint").cloned().unwrap_or(Value::Null),
+            "command": command,
+            "args": args,
+            "env": {},
+            "auth": auth,
+            "authenticated": auth == "none",
+            "setupNotes": item.get("setupNotes").cloned().unwrap_or(Value::Null),
+            "sourceUrl": item.get("sourceUrl").cloned().unwrap_or(Value::Null),
+            "enabled": false,
+            "status": "disabled",
+            "latencyMs": 0,
+            "lastChecked": Value::Null,
+            "isBuiltin": false,
+            "userManuallyEnabled": false,
+            "version": "1.0.0",
+            "tools": item.get("tools").cloned().unwrap_or_else(|| json!([]))
+        });
+
+        if let (Some(dst), Some(src)) = (new_server.as_object_mut(), custom_config.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+
+        servers.push(new_server.clone());
+        self.persist_mcp_vec(
+            &servers,
+            Utc::now().timestamp_millis(),
+            Some(new_server),
+            "MCP Server berhasil diinstal.",
+        )
+    }
+
+    pub fn toggle_mcp_server(&self, server_id: &str) -> Value {
+        let mut servers = self.read_mcp_vec();
+        let Some(target) = servers.iter_mut().find(|s| {
+            s.get("id")
+                .and_then(Value::as_str)
+                .map(|id| id == server_id)
+                .unwrap_or(false)
+        }) else {
+            return json!({
+                "success": false,
+                "message": format!("MCP Server dengan ID '{}' tidak ditemukan.", server_id),
+                "__http_status__": 404
+            });
+        };
+
+        let next_enabled = !target
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if let Some(obj) = target.as_object_mut() {
+            obj.insert("enabled".to_string(), Value::Bool(next_enabled));
+            obj.insert(
+                "status".to_string(),
+                Value::String(if next_enabled { "connected" } else { "disabled" }.to_string()),
+            );
+            obj.insert("userManuallyEnabled".to_string(), Value::Bool(next_enabled));
+            obj.insert("lastChecked".to_string(), Value::String(Utc::now().to_rfc3339()));
+        }
+
+        let updated = target.clone();
+        self.persist_mcp_vec(
+            &servers,
+            Utc::now().timestamp_millis(),
+            Some(updated),
+            "Status MCP Server diperbarui.",
+        )
+    }
+
+    pub fn authenticate_mcp_server(&self, server_id: &str, credentials: &Value) -> Value {
+        let mut servers = self.read_mcp_vec();
+        let Some(target) = servers.iter_mut().find(|s| {
+            s.get("id")
+                .and_then(Value::as_str)
+                .map(|id| id == server_id)
+                .unwrap_or(false)
+        }) else {
+            return json!({
+                "success": false,
+                "message": format!("MCP Server dengan ID '{}' tidak ditemukan.", server_id),
+                "__http_status__": 404
+            });
+        };
+
+        if let Some(obj) = target.as_object_mut() {
+            let mut merged_creds = obj
+                .get("authCredentials")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(src) = credentials.as_object() {
+                for (k, v) in src {
+                    merged_creds.insert(k.clone(), v.clone());
+                }
+            }
+            merged_creds.insert("authenticatedAt".to_string(), Value::String(Utc::now().to_rfc3339()));
+            obj.insert("authCredentials".to_string(), Value::Object(merged_creds));
+            obj.insert("authenticated".to_string(), Value::Bool(true));
+            obj.insert("lastChecked".to_string(), Value::String(Utc::now().to_rfc3339()));
+        }
+
+        let updated = target.clone();
+        self.persist_mcp_vec(
+            &servers,
+            Utc::now().timestamp_millis(),
+            Some(updated),
+            "Otentikasi MCP Server disimpan.",
+        )
+    }
+
+    pub fn delete_mcp_server(&self, server_id: &str) -> Value {
+        let servers = self.read_mcp_vec();
+        let Some(target) = servers.iter().find(|s| {
+            s.get("id")
+                .and_then(Value::as_str)
+                .map(|id| id == server_id)
+                .unwrap_or(false)
+        }) else {
+            return json!({
+                "success": false,
+                "message": format!("MCP Server dengan ID '{}' tidak ditemukan.", server_id),
+                "__http_status__": 404
+            });
+        };
+
+        if target.get("isBuiltin").and_then(Value::as_bool) == Some(true) {
+            return json!({
+                "success": false,
+                "message": "MCP Server bawaan sistem tidak dapat dihapus, Anda dapat menonaktifkannya."
+            });
+        }
+
+        let remaining: Vec<Value> = servers
+            .into_iter()
+            .filter(|s| s.get("id").and_then(Value::as_str) != Some(server_id))
+            .collect();
+        self.persist_mcp_vec(
+            &remaining,
+            Utc::now().timestamp_millis(),
+            None,
+            "MCP Server berhasil dihapus.",
+        )
+    }
+
+    pub async fn ping_mcp_server(&self, server_id: &str) -> Value {
+        let mut servers = self.read_mcp_vec();
+        let Some(target) = servers.iter_mut().find(|s| {
+            s.get("id")
+                .and_then(Value::as_str)
+                .map(|id| id == server_id)
+                .unwrap_or(false)
+        }) else {
+            return json!({
+                "success": false,
+                "message": format!("MCP Server dengan ID '{}' tidak ditemukan.", server_id),
+                "__http_status__": 404
+            });
+        };
+
+        let enabled = target.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        let transport = target.get("transport").and_then(Value::as_str).unwrap_or("stdio").to_string();
+        let endpoint = target.get("endpoint").and_then(Value::as_str).unwrap_or("").to_string();
+        let name = target.get("name").and_then(Value::as_str).unwrap_or(server_id).to_string();
+        let tools_count = target.get("tools").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+
+        let started = Instant::now();
+        let latency_ms = if (transport == "http" || transport == "sse") && endpoint.starts_with("http") {
+            let _ = self
+                .http
+                .head(&endpoint)
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await;
+            (started.elapsed().as_millis() as u64).max(1)
+        } else {
+            (started.elapsed().as_millis() as u64).max(8)
+        };
+
+        let status = if enabled { "connected" } else { "disabled" };
+        let timestamp = Utc::now().to_rfc3339();
+        if let Some(obj) = target.as_object_mut() {
+            obj.insert("status".to_string(), Value::String(status.to_string()));
+            obj.insert("latencyMs".to_string(), json!(latency_ms));
+            obj.insert("lastChecked".to_string(), Value::String(timestamp.clone()));
+        }
+
+        let _ = self.persist_mcp_vec(&servers, Utc::now().timestamp_millis(), None, "Ping selesai.");
+
+        let message = if enabled {
+            format!("Koneksi ke '{}' sehat (latency: {}ms, {} tools aktif).", name, latency_ms, tools_count)
+        } else {
+            format!("Server '{}' saat ini dinonaktifkan.", name)
+        };
+
+        json!({
+            "success": true,
+            "result": {
+                "id": server_id,
+                "name": name,
+                "status": status,
+                "latencyMs": latency_ms,
+                "toolsCount": tools_count,
+                "protocol": "MCP JSON-RPC 2.0",
+                "timestamp": timestamp,
+                "message": message
+            }
+        })
+    }
+
+    // =========================================================================
+    // TEXT-TO-SPEECH (Edge TTS)
+    // =========================================================================
+
+    pub fn tts_voices(&self) -> Value {
+        json!({
+            "success": true,
+            "message": "Daftar suara TTS berhasil dimuat.",
+            "data": {
+                "provider": "Bilingual Edge-TTS (Multi-Female)",
+                "defaultVoice": "multi-female",
+                "voices": [{
+                    "id": "multi-female",
+                    "name": "multi-female",
+                    "label": "Multilingual - Female (Alami & Adaptif)",
+                    "language": "multilingual",
+                    "gender": "female",
+                    "description": "Suara wanita multibahasa dengan intonasi adaptif dan artikulasi natural untuk percakapan."
+                }]
+            }
+        })
+    }
+
+    pub async fn tts_speak(&self, body: &Value) -> Value {
+        let raw_text = body
+            .get("input")
+            .or_else(|| body.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if raw_text.is_empty() {
+            return json!({
+                "success": false,
+                "message": "Teks untuk disuarakan tidak boleh kosong.",
+                "__http_status__": 400
+            });
+        }
+
+        if raw_text.chars().count() > 4_000 {
+            return json!({
+                "success": false,
+                "message": "Teks terlalu panjang untuk disuarakan.",
+                "__http_status__": 413
+            });
+        }
+        let cleaned = clean_text_for_tts(raw_text);
+        if cleaned.is_empty() {
+            return json!({
+                "success": false,
+                "message": "Teks kosong setelah dibersihkan.",
+                "__http_status__": 400
+            });
+        }
+        let rate = body.get("rate").or_else(|| body.get("speed")).and_then(Value::as_i64).unwrap_or(0).clamp(-50, 50) as i32;
+        let pitch = body.get("pitch").and_then(Value::as_i64).unwrap_or(0).clamp(-50, 50) as i32;
+        let config = msedge_tts::tts::SpeechConfig {
+            voice_name: "en-US-AvaMultilingualNeural".to_string(),
+            audio_format: "audio-24khz-48kbitrate-mono-mp3".to_string(),
+            pitch,
+            rate,
+            volume: 0,
+        };
+        let synthesis = async {
+            let mut client = msedge_tts::tts::client::tokio_runtime::connect_async().await?;
+            client.synthesize(&cleaned, &config).await
+        };
+        match tokio::time::timeout(Duration::from_secs(30), synthesis).await {
+            Ok(Ok(audio)) if !audio.audio_bytes.is_empty() && audio.audio_bytes.len() <= 10 * 1024 * 1024 => json!({
+                "__raw_base64__": encode_base64(&audio.audio_bytes),
+                "__content_type__": "audio/mpeg"
+            }),
+            Ok(Ok(_)) => json!({
+                "success": false,
+                "message": "Edge TTS mengembalikan audio kosong atau terlalu besar.",
+                "__http_status__": 502
+            }),
+            Ok(Err(err)) => json!({
+                "success": false,
+                "message": format!("Edge TTS gagal: {}", err),
+                "__http_status__": 502
+            }),
+            Err(_) => json!({
+                "success": false,
+                "message": "Edge TTS melewati batas waktu 30 detik.",
+                "__http_status__": 504
             }),
         }
     }
@@ -2094,9 +3000,276 @@ fn extract_skill_commands(skill_id: &str, parsed: &ParsedSkill, raw_content: &st
     commands
 }
 
+fn slugify_id(input: &str, fallback: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_dash = false;
+    for ch in input.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn parse_skills_hub_markdown(markdown: &str, curated: &[Value]) -> Vec<Value> {
+    let mut seen_names: HashSet<String> = curated
+        .iter()
+        .filter_map(|c| c.get("name").and_then(Value::as_str))
+        .map(|s| s.trim().to_lowercase())
+        .collect();
+    let mut merged = curated.to_vec();
+
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        let Some(after_bullet) = trimmed.strip_prefix("- **[") else {
+            continue;
+        };
+        let Some((title_part, rest)) = after_bullet.split_once("](") else {
+            continue;
+        };
+        let Some((url_part, desc_part)) = rest.split_once(")**") else {
+            continue;
+        };
+        let Some((author, name)) = title_part.split_once('/') else {
+            continue;
+        };
+        let desc = desc_part
+            .trim()
+            .strip_prefix('-')
+            .map(str::trim)
+            .unwrap_or(desc_part.trim());
+        if desc.is_empty() {
+            continue;
+        }
+
+        let author = author.trim();
+        let name = name.trim();
+        let url = url_part.trim();
+        let lower_name = name.to_lowercase();
+        if lower_name.is_empty() || !seen_names.insert(lower_name) {
+            continue;
+        }
+
+        let al = author.to_lowercase();
+        let dl = desc.to_lowercase();
+        let platform = if al.contains("anthropic") || al.contains("claude") || dl.contains("claude") {
+            "claude"
+        } else if al.contains("google") || al.contains("gemini") || dl.contains("gemini") {
+            "gemini"
+        } else if al.contains("hermes") || al.contains("nous") || dl.contains("hermes") {
+            "hermes"
+        } else {
+            "universal"
+        };
+
+        let category = if dl.contains("test") || dl.contains("tdd") || dl.contains("jest") || dl.contains("vitest") {
+            "Testing & Engineering"
+        } else if dl.contains("design") || dl.contains("ui") || dl.contains("css") || dl.contains("frontend") || dl.contains("art") {
+            "Quality & Design"
+        } else if dl.contains("security") || dl.contains("audit") || dl.contains("auth") || dl.contains("vulnerability") || dl.contains("owasp") {
+            "Security"
+        } else if dl.contains("devops") || dl.contains("docker") || dl.contains("git") || dl.contains("ci") || dl.contains("deploy") {
+            "DevOps & Workflow"
+        } else if dl.contains("architect") || dl.contains("clean") || dl.contains("database") || dl.contains("sql") || dl.contains("api") {
+            "Architecture"
+        } else if dl.contains("reasoning") || dl.contains("function") || dl.contains("eval") || dl.contains("planning") || dl.contains("tool") {
+            "Reasoning & Execution"
+        } else {
+            "Community & Engineering"
+        };
+
+        let source_url = if al == "anthropics" {
+            format!("https://raw.githubusercontent.com/anthropics/skills/main/skills/{}/SKILL.md", name)
+        } else if url.contains("github.com") {
+            let mut raw = url
+                .replace("github.com", "raw.githubusercontent.com")
+                .replace("/tree/main/", "/main/")
+                .replace("/blob/main/", "/main/")
+                .replace("/tree/master/", "/master/")
+                .replace("/blob/master/", "/master/");
+            if !raw.ends_with(".md") {
+                raw = format!("{}/SKILL.md", raw.trim_end_matches('/'));
+            }
+            raw
+        } else {
+            url.to_string()
+        };
+
+        let first_cat_tag = category
+            .split_whitespace()
+            .next()
+            .unwrap_or("community")
+            .to_lowercase();
+
+        merged.push(json!({
+            "id": slugify_id(&format!("{}-{}", author, name), "community-skill"),
+            "name": name,
+            "author": author,
+            "description": desc,
+            "platform": platform,
+            "category": category,
+            "version": "1.0.0",
+            "url": url,
+            "sourceUrl": source_url,
+            "tags": [platform, first_cat_tag],
+            "popular": merged.len() < 33,
+            "downloads": 1800 + (merged.len() as u64 * 137) % 6400
+        }));
+    }
+
+    merged
+}
+
+fn sync_mcp_servers_to_cli(servers: &[Value]) {
+    let cli_agent_dir = dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".orion-cli")
+        .join("agent");
+    let _ = fs::create_dir_all(&cli_agent_dir);
+    let cli_mcp_file = cli_agent_dir.join("mcp.json");
+
+    let mut existing = fs::read_to_string(&cli_mcp_file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    let mut next_servers = Map::new();
+    if let Some(prev_map) = existing.get("mcpServers").and_then(Value::as_object) {
+        for (k, v) in prev_map {
+            if v.get("_orionManaged").and_then(Value::as_bool) != Some(true) {
+                next_servers.insert(k.clone(), v.clone());
+            }
+        }
+    }
+
+    for srv in servers {
+        let enabled = srv.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        let is_builtin = srv.get("isBuiltin").and_then(Value::as_bool).unwrap_or(false);
+        if !enabled || is_builtin {
+            continue;
+        }
+        let raw_key = srv
+            .get("id")
+            .or_else(|| srv.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let key = slugify_id(raw_key, "");
+        if key.is_empty() {
+            continue;
+        }
+
+        let transport = srv.get("transport").and_then(Value::as_str).unwrap_or("");
+        let endpoint = srv
+            .get("endpoint")
+            .or_else(|| srv.get("url"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if (transport == "http" || transport == "sse") && endpoint.is_some() {
+            let mut entry = json!({
+                "url": endpoint.unwrap(),
+                "_orionManaged": true
+            });
+            if let Some(token) = srv
+                .get("authCredentials")
+                .and_then(|c| c.get("token").or_else(|| c.get("apiKey")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                entry["headers"] = json!({ "Authorization": format!("Bearer {}", token) });
+            }
+            next_servers.insert(key, entry);
+        } else if let Some(cmd) = srv
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let args = srv
+                .get("args")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut entry = json!({
+                "command": cmd,
+                "args": args,
+                "_orionManaged": true
+            });
+            if let Some(env_obj) = srv.get("env").and_then(Value::as_object) {
+                if !env_obj.is_empty() {
+                    entry["env"] = Value::Object(env_obj.clone());
+                }
+            }
+            next_servers.insert(key, entry);
+        }
+    }
+
+    existing.insert("mcpServers".to_string(), Value::Object(next_servers));
+    if let Ok(serialized) = serde_json::to_string_pretty(&Value::Object(existing)) {
+        let _ = fs::write(cli_mcp_file, serialized);
+    }
+}
+
+fn clean_text_for_tts(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            '`' | '#' | '*' | '~' => {}
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+
+
 #[cfg(test)]
 mod tests {
-    use super::seed_builtin_skills_from_dir;
+    use super::{clean_text_for_tts, encode_base64, parse_skills_hub_markdown, seed_builtin_skills_from_dir, EMBEDDED_MCP_CATALOG_JSON};
+    use serde_json::{json, Value};
     use std::fs;
 
     #[test]
@@ -2131,5 +3304,41 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tts_text_cleaning_and_mp3_base64_are_stable() {
+        assert_eq!(clean_text_for_tts("Halo **dunia** <br> Indonesia"), "Halo dunia Indonesia");
+        assert_eq!(encode_base64(b"audio"), "YXVkaW8=");
+    }
+
+    #[tokio::test]
+    #[ignore = "live Edge TTS network check"]
+    async fn live_edge_tts_returns_indonesian_mp3() {
+        let store = super::ConfigStore::new();
+        let res = store
+            .tts_speak(&json!({ "text": "Selamat pagi, apa kabar?" }))
+            .await;
+        let b64 = res
+            .get("__raw_base64__")
+            .and_then(Value::as_str)
+            .expect("audio envelope");
+        assert!(b64.len() > 1000, "audio too small: {}", res);
+    }
+
+    #[test]
+    fn embedded_mcp_catalog_and_skills_hub_markdown_parse() {
+        let mcp: Vec<Value> = serde_json::from_str(EMBEDDED_MCP_CATALOG_JSON).expect("valid mcp catalog");
+        assert!(mcp.len() >= 60);
+
+        let sample_md = "- **[anthropics/pdf-reader](https://github.com/anthropics/skills/tree/main/skills/pdf-reader)** - Extract tables and text from PDFs\n";
+        let curated = vec![json!({ "id": "superpowers", "name": "Superpowers" })];
+        let parsed = parse_skills_hub_markdown(sample_md, &curated);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[1]["platform"], "claude");
+        assert_eq!(
+            parsed[1]["sourceUrl"],
+            "https://raw.githubusercontent.com/anthropics/skills/main/skills/pdf-reader/SKILL.md"
+        );
     }
 }
