@@ -489,6 +489,22 @@ fn install_engine_dependencies(bun_bin: &Path, engine_root_dir: &Path) -> Result
             .arg("--production")
             .current_dir(&dir);
 
+        // Ensure lifecycle/prepare scripts (e.g. `bun run ...`) can locate `bun` even inside a GUI .app
+        if let Some(bun_dir) = bun_bin.parent() {
+            let sep = if cfg!(windows) { ";" } else { ":" };
+            let current_path = std::env::var("PATH").unwrap_or_default();
+            let mut new_path = bun_dir.to_string_lossy().to_string();
+            #[cfg(not(windows))]
+            {
+                new_path.push_str(":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+            }
+            if !current_path.is_empty() {
+                new_path.push_str(sep);
+                new_path.push_str(&current_path);
+            }
+            cmd.env("PATH", new_path);
+        }
+
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
