@@ -22,18 +22,18 @@
   --tryliner-navy: #101638;
 }
 
-/* Cozy Dark (Default) */
+/* Cozy Dark (Default - Deep Pitch Black like Antigravity) */
 [data-theme='dark'],
 :root:not([data-theme='light']) {
-  --bg-app: #121213;
-  --bg-sidebar: #171719;
-  --bg-surface: #1c1c1f;
-  --bg-surface-hover: #232326;
-  --bg-card: #18181b;
-  --bg-input: #19191c;
+  --bg-app: #000000;
+  --bg-sidebar: #0c0c0e;
+  --bg-surface: #141416;
+  --bg-surface-hover: #1d1d21;
+  --bg-card: #101012;
+  --bg-input: #111114;
 
-  --border-subtle: #242428;
-  --border-strong: #333338;
+  --border-subtle: #1f1f24;
+  --border-strong: #2d2d34;
   --border-focus: #e4e2dd;
 
   --text-primary: #f5f4ef;
@@ -41,14 +41,14 @@
   --text-muted: #676560;
 
   --accent-solid: #f5f4ef;
-  --accent-solid-text: #121213;
+  --accent-solid-text: #000000;
   --accent-subtle: rgba(245, 244, 239, 0.08);
 
-  --code-bg: #0e0e10;
-  --code-border: #222226;
+  --code-bg: #08080a;
+  --code-border: #1c1c21;
 
-  --shadow-dock: 0 10px 30px rgba(0, 0, 0, 0.5);
-  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.3);
+  --shadow-dock: 0 10px 30px rgba(0, 0, 0, 0.7);
+  --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.45);
 }
 
 /* Cozy Light (Paper / Ivory & Ink) */
